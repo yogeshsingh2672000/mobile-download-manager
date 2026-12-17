@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Download/MDM and anything else on shared storage. -->
+    <external-path name="external" path="." />
+    <!-- The fallback download folder in MDM's own storage. -->
+    <external-files-path name="external_files" path="." />
+    <files-path name="files" path="." />
+</paths>

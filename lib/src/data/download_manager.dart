@@ -1,0 +1,588 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:crypto/crypto.dart' as crypto;
+import 'package:flutter/foundation.dart';
+
+import '../engine/engine.dart';
+import '../engine/names.dart';
+import '../media/media_info.dart';
+import '../media/media_job.dart';
+import '../media/media_runner.dart';
+import '../media/quality.dart';
+import '../platform/platform_bridge.dart';
+import '../util/format.dart';
+import 'download_item.dart';
+import 'settings.dart';
+
+/// The download list and everything that happens to it: queueing, starting,
+/// pausing, resuming after a restart, saving, notifications.
+class DownloadManager extends ChangeNotifier {
+  DownloadManager({required this.platform, this.engineConfig});
+
+  final PlatformBridge platform;
+  final EngineConfig? engineConfig;
+  late DownloadEngine _engine;
+  late String _downloadDir;
+  late File _store;
+
+  final List<DownloadItem> items = [];
+  Settings settings = Settings();
+  bool ready = false;
+
+  final Map<String, DownloadTask> _tasks = {};
+  final Map<String, MediaRunner> _media = {};
+  late String _partsDir;
+  final Map<String, List<String>> _logs = {};
+  Timer? _saveTimer;
+  Timer? _serviceTimer;
+  bool _serviceShown = false;
+  int _nextNotificationId = 1000;
+
+  /// Loads the saved list and settings, then continues unfinished downloads.
+  Future<void> init() async {
+    _downloadDir = await platform.downloadDir();
+    _partsDir = await platform.partsDir();
+    await Directory(_partsDir).create(recursive: true);
+    final dataDir = await platform.appDataDir();
+    await Directory(dataDir).create(recursive: true);
+    _store = File(joinPath(dataDir, 'mdm.json'));
+    await _load();
+    final base = engineConfig ?? const EngineConfig();
+    _engine = DownloadEngine(
+      config: EngineConfig(
+        userAgent: base.userAgent,
+        connectTimeout: base.connectTimeout,
+        readTimeout: base.readTimeout,
+        maxRetries: base.maxRetries,
+        retryDelay: base.retryDelay,
+        minSegmentSize: base.minSegmentSize,
+        checkpointInterval: base.checkpointInterval,
+        perServerLimit: base.perServerLimit,
+        globalSpeedLimit: settings.speedLimitBytes,
+        freeSpace: base.freeSpace ?? platform.freeSpace,
+      ),
+    );
+    for (final item in items) {
+      // Running when the app stopped: continue it.
+      if (item.status == DownloadStatus.running) {
+        item.status = DownloadStatus.queued;
+      }
+    }
+    ready = true;
+    notifyListeners();
+    _pump();
+    _updateYtdlpWeekly();
+  }
+
+  /// yt-dlp needs updates as websites change; check once a week.
+  void _updateYtdlpWeekly() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - settings.lastYtdlpUpdate < const Duration(days: 7).inMilliseconds) {
+      return;
+    }
+    unawaited(platform.ytdlpUpdate().then((status) {
+      if (status != null) {
+        settings.lastYtdlpUpdate = now;
+        _saveSoon();
+      }
+    }));
+  }
+
+  /// Asks yt-dlp what videos a web page has. On failure it updates yt-dlp once
+  /// (sites change often) and tries again.
+  Future<MediaInfo> findMedia(String url, {Map<String, String> headers = const {}}) async {
+    try {
+      return MediaInfo.fromYtdlpJson(await platform.extract(url, headers: headers));
+    } on MediaToolError catch (first) {
+      if (first.message.contains('not available on this phone')) {
+        rethrow;
+      }
+      final status = await platform.ytdlpUpdate();
+      if (status != 'DONE') {
+        throw MediaToolError(friendlyMediaError(first.message));
+      }
+      settings.lastYtdlpUpdate = DateTime.now().millisecondsSinceEpoch;
+      try {
+        return MediaInfo.fromYtdlpJson(await platform.extract(url, headers: headers));
+      } on MediaToolError catch (second) {
+        throw MediaToolError(friendlyMediaError(second.message));
+      }
+    }
+  }
+
+  /// The engine, for asking about a link before downloading it.
+  DownloadEngine get engine => _engine;
+
+  /// The newest log lines of a download, for its details view.
+  List<String> logOf(String id) => _logs[id] ?? const [];
+
+  DownloadItem? byId(String id) {
+    for (final i in items) {
+      if (i.id == id) {
+        return i;
+      }
+    }
+    return null;
+  }
+
+  /// Asks for the permissions downloads need (notifications; storage on old
+  /// Android). Call before the first download.
+  Future<void> ensurePermissions() async {
+    await platform.requestNotifications();
+    if (await platform.requestStorage()) {
+      _downloadDir = await platform.downloadDir();
+    }
+  }
+
+  /// Adds a download to the list and starts it when a slot is free.
+  DownloadItem add({
+    required String url,
+    String? fileName,
+    int? size,
+    String? referrer,
+    String? cookies,
+    Map<String, String> headers = const {},
+  }) {
+    final item = DownloadItem(
+      id: '${DateTime.now().microsecondsSinceEpoch}',
+      url: url,
+      fileName: fileName ?? resolveFileName(finalUrl: Uri.parse(url), originalUrl: Uri.parse(url)),
+      dir: _downloadDir,
+      createdAt: DateTime.now(),
+      size: size,
+      referrer: referrer,
+      cookies: cookies,
+      headers: headers,
+      nameFromServer: fileName == null,
+    );
+    items.insert(0, item);
+    _saveSoon();
+    notifyListeners();
+    _pump();
+    return item;
+  }
+
+  /// Adds a video found on a web page, in the chosen quality.
+  DownloadItem addMedia(MediaInfo info, QualityChoice choice, {required String pageUrl}) {
+    MediaPart part(MediaFormat f) =>
+        MediaPart(formatId: f.formatId, url: f.url, ext: f.ext, headers: f.headers, size: f.fileSize);
+    final job = MediaJob(
+      pageUrl: info.pageUrl.isEmpty ? pageUrl : info.pageUrl,
+      title: info.title,
+      thumbnail: info.thumbnail,
+      container: choice.container,
+      toMp3: choice.toMp3,
+      formatSelector: choice.formatSelector,
+      viaYtdlp: choice.viaYtdlp,
+      headers: info.headers,
+      parts: choice.viaYtdlp
+          ? const []
+          : [
+              if (choice.video != null) part(choice.video!),
+              if (choice.audio != null) part(choice.audio!),
+            ],
+    );
+    final ext = choice.toMp3 ? 'mp3' : choice.container;
+    final item = DownloadItem(
+      id: '${DateTime.now().microsecondsSinceEpoch}',
+      url: job.pageUrl,
+      fileName: '${sanitizeFileName(info.title)}.$ext',
+      dir: _downloadDir,
+      createdAt: DateTime.now(),
+      size: choice.size,
+      media: job,
+    );
+    items.insert(0, item);
+    _saveSoon();
+    notifyListeners();
+    _pump();
+    return item;
+  }
+
+  bool _isRunning(String id) => _tasks.containsKey(id) || _media.containsKey(id);
+
+  void pause(String id) {
+    final item = byId(id);
+    if (item == null) {
+      return;
+    }
+    final task = _tasks[id];
+    final runner = _media[id];
+    if (task != null) {
+      task.pause(); // the status changes when it has stopped
+    } else if (runner != null) {
+      runner.pause();
+    } else if (item.status == DownloadStatus.queued) {
+      item.status = DownloadStatus.paused;
+      _changed();
+    }
+  }
+
+  void resume(String id) {
+    final item = byId(id);
+    if (item == null || _isRunning(id) || item.status == DownloadStatus.completed) {
+      return;
+    }
+    item
+      ..status = DownloadStatus.queued
+      ..error = null;
+    _changed();
+    _pump();
+  }
+
+  void pauseAll() {
+    for (final item in items) {
+      pause(item.id);
+    }
+  }
+
+  void resumeAll() {
+    for (final item in items) {
+      if (item.status == DownloadStatus.paused || item.status == DownloadStatus.failed) {
+        resume(item.id);
+      }
+    }
+  }
+
+  /// Removes a download from the list, and its file too when [deleteFile].
+  Future<void> remove(String id, {required bool deleteFile}) async {
+    final item = byId(id);
+    if (item == null) {
+      return;
+    }
+    items.remove(item);
+    _changed();
+    final task = _tasks.remove(id);
+    final runner = _media.remove(id);
+    if (task != null) {
+      task.cancel(deletePartial: true);
+      await task.done;
+    } else if (runner != null) {
+      runner.cancel();
+    } else if (item.status != DownloadStatus.completed && item.media == null) {
+      await _deleteQuietly(item.checkpoint?.partFilePath ?? partPath(item.dir, item.fileName));
+    }
+    for (final part in item.media?.parts ?? const <MediaPart>[]) {
+      await _deleteQuietly(part.path ?? '');
+      final cp = part.checkpoint;
+      if (cp != null) {
+        await _deleteQuietly(cp.partFilePath);
+      }
+    }
+    if (deleteFile && item.status == DownloadStatus.completed) {
+      await _deleteQuietly(item.path);
+    }
+    _logs.remove(id);
+    _updateService();
+    _pump();
+  }
+
+  static Future<void> _deleteQuietly(String path) async {
+    try {
+      await File(path).delete();
+    } on FileSystemException {
+      // Already gone.
+    }
+  }
+
+  /// Applies changed settings to running downloads.
+  void updateSettings(void Function(Settings s) change) {
+    change(settings);
+    _engine.globalSpeedLimit = settings.speedLimitBytes;
+    for (final task in _tasks.values) {
+      task.maxConnections = settings.maxConnections;
+    }
+    for (final runner in _media.values) {
+      runner.maxConnections = settings.maxConnections;
+    }
+    _changed();
+    _pump();
+  }
+
+  /// MD5, SHA-1 or SHA-256 of a finished file, worked out away from the UI thread.
+  Future<String> checksum(DownloadItem item, String algorithm) {
+    final path = item.path;
+    return Isolate.run(() async {
+      final hash = switch (algorithm) {
+        'MD5' => crypto.md5,
+        'SHA-1' => crypto.sha1,
+        _ => crypto.sha256,
+      };
+      final digest = await hash.bind(File(path).openRead()).first;
+      return digest.toString();
+    });
+  }
+
+  // ───────────────────────────── running downloads ─────────────────────────────
+
+  void _pump() {
+    if (!ready) {
+      return;
+    }
+    var running = _tasks.length + _media.length;
+    // Oldest first (the list shows the newest at the top).
+    for (final item in items.reversed) {
+      if (running >= settings.maxSimultaneous) {
+        break;
+      }
+      if (item.status == DownloadStatus.queued && !_isRunning(item.id)) {
+        _start(item);
+        running++;
+      }
+    }
+    _updateService();
+  }
+
+  void _start(DownloadItem item) {
+    item
+      ..status = DownloadStatus.running
+      ..error = null;
+    if (item.media != null) {
+      _startMedia(item);
+      return;
+    }
+    final request = DownloadRequest(
+      url: item.url,
+      dir: item.dir,
+      fileName: item.nameFromServer ? null : item.fileName,
+      referrer: item.referrer,
+      cookies: item.cookies,
+      headers: item.headers,
+      maxConnections: settings.maxConnections,
+    );
+    final task = _engine.start(request, resume: item.checkpoint);
+    _tasks[item.id] = task;
+    task.events.listen((e) => _onEvent(item, e));
+    task.done.then((o) => _onDone(item, task, o));
+    _changed();
+  }
+
+  void _startMedia(DownloadItem item) {
+    final runner = MediaRunner(
+      item: item,
+      engine: _engine,
+      platform: platform,
+      partsDir: _partsDir,
+      maxConnections: settings.maxConnections,
+      onChange: () {
+        notifyListeners();
+        _updateService();
+      },
+      onCheckpoint: _saveSoon,
+      log: (m) => _addLog(item.id, m),
+    );
+    _media[item.id] = runner;
+    _changed();
+    runner.run().then((o) => _onDone(item, runner, o));
+  }
+
+  void _onEvent(DownloadItem item, DownloadEvent e) {
+    switch (e) {
+      case DownloadStarted(:final info):
+        item
+          ..fileName = info.fileName
+          ..dir = info.dir
+          ..size = info.size
+          ..resumable = info.resumable
+          ..nameFromServer = false;
+        _saveSoon();
+      case DownloadProgressed(:final progress):
+        item
+          ..downloaded = progress.downloaded
+          ..size = progress.size ?? item.size
+          ..speed = progress.speed
+          ..eta = progress.eta
+          ..connections = progress.connections
+          ..segments = progress.segments;
+      case DownloadCheckpointed(:final checkpoint):
+        item.checkpoint = checkpoint;
+        _saveSoon();
+      case DownloadRestarted(:final reason):
+        item.checkpoint = null;
+        _addLog(item.id, 'Started over: $reason');
+      case DownloadLog(:final message):
+        _addLog(item.id, message);
+    }
+    notifyListeners();
+    _updateService();
+  }
+
+  void _addLog(String id, String line) {
+    final log = _logs.putIfAbsent(id, () => []);
+    log.add(line);
+    if (log.length > 50) {
+      log.removeAt(0);
+    }
+  }
+
+  void _onDone(DownloadItem item, Object handle, DownloadOutcome outcome) {
+    if (identical(_tasks[item.id], handle)) {
+      _tasks.remove(item.id);
+    }
+    if (identical(_media[item.id], handle)) {
+      _media.remove(item.id);
+    }
+    if (!items.contains(item)) {
+      _pump();
+      return; // removed while it ran
+    }
+    item
+      ..speed = 0
+      ..eta = null
+      ..connections = const [];
+    switch (outcome) {
+      case DownloadCompleted(:final path, :final size):
+        item
+          ..status = DownloadStatus.completed
+          ..fileName = path.split(Platform.pathSeparator).last
+          ..size = size
+          ..downloaded = size
+          ..checkpoint = null
+          ..completedAt = DateTime.now();
+        platform.scanFile(path);
+        platform.notify(id: _nextNotificationId++, title: 'Download complete', text: item.fileName);
+      case DownloadPaused(:final checkpoint):
+        item
+          ..status = DownloadStatus.paused
+          ..checkpoint = checkpoint ?? item.checkpoint;
+      case DownloadCancelled():
+        item.status = DownloadStatus.paused;
+      case DownloadFailed(:final error, :final checkpoint):
+        item
+          ..status = DownloadStatus.failed
+          ..error = error.message
+          ..checkpoint = checkpoint ?? item.checkpoint;
+        platform.notify(id: _nextNotificationId++, title: 'Download failed', text: '${item.fileName}: ${error.message}');
+    }
+    if (item.checkpoint != null) {
+      item.downloaded = item.checkpoint!.downloaded;
+    }
+    _save();
+    notifyListeners();
+    _pump();
+  }
+
+  // ───────────────────────────── background service ─────────────────────────────
+
+  /// Shows overall progress in the background notification (at most once a second).
+  void _updateService() {
+    if (_tasks.isEmpty && _media.isEmpty) {
+      _serviceTimer?.cancel();
+      _serviceTimer = null;
+      if (_serviceShown) {
+        _serviceShown = false;
+        platform.hideActive();
+      }
+      return;
+    }
+    if (_serviceTimer != null) {
+      return;
+    }
+    _serviceTimer = Timer(_serviceShown ? const Duration(seconds: 1) : Duration.zero, () {
+      _serviceTimer = null;
+      if (_tasks.isEmpty && _media.isEmpty) {
+        return;
+      }
+      final running = items.where((i) => _isRunning(i.id)).toList();
+      var done = 0;
+      var total = 0;
+      var known = true;
+      var speed = 0.0;
+      for (final i in running) {
+        speed += i.speed;
+        done += i.downloaded;
+        if (i.size == null) {
+          known = false;
+        } else {
+          total += i.size!;
+        }
+      }
+      final percent = known && total > 0 ? (done * 100 ~/ total).clamp(0, 100) : null;
+      _serviceShown = true;
+      platform.showActive(
+        title: running.length == 1 ? running.first.fileName : 'Downloading ${running.length} files',
+        text: [
+          if (percent != null) '$percent%',
+          formatBytes(done),
+          if (speed > 0) formatSpeed(speed),
+        ].join(' · '),
+        progress: percent,
+      );
+    });
+  }
+
+  // ───────────────────────────── saving ─────────────────────────────
+
+  void _changed() {
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void _saveSoon() {
+    _saveTimer ??= Timer(const Duration(seconds: 1), _save);
+  }
+
+  Future<void>? _saving;
+
+  Future<void> _save() async {
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    final json = jsonEncode({
+      'version': 1,
+      'settings': settings.toJson(),
+      'items': [for (final i in items) i.toJson()],
+    });
+    // One write at a time; the newest content wins.
+    final previous = _saving;
+    final current = () async {
+      await previous;
+      final tmp = File('${_store.path}.tmp');
+      await tmp.writeAsString(json, flush: true);
+      await tmp.rename(_store.path);
+    }();
+    _saving = current;
+    try {
+      await current;
+    } on FileSystemException catch (e) {
+      debugPrint('Could not save the download list: ${e.message}');
+    }
+  }
+
+  /// Saves now (for tests and before the app goes away).
+  Future<void> flush() => _save();
+
+  Future<void> _load() async {
+    try {
+      if (!await _store.exists()) {
+        return;
+      }
+      final j = jsonDecode(await _store.readAsString()) as Map<String, dynamic>;
+      settings = Settings.fromJson(j['settings'] as Map<String, dynamic>? ?? const {});
+      items
+        ..clear()
+        ..addAll([
+          for (final i in j['items'] as List<dynamic>? ?? const []) DownloadItem.fromJson(i as Map<String, dynamic>),
+        ]);
+    } catch (e) {
+      // A damaged file should not stop the app: start with an empty list.
+      debugPrint('Could not read the download list: $e');
+    }
+  }
+
+  @override
+  void dispose() {
+    _saveTimer?.cancel();
+    _serviceTimer?.cancel();
+    for (final task in _tasks.values) {
+      task.pause();
+    }
+    for (final runner in _media.values) {
+      runner.pause();
+    }
+    _engine.close();
+    super.dispose();
+  }
+}

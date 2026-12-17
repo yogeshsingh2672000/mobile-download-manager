@@ -1,0 +1,148 @@
+import 'dart:convert';
+
+/// What yt-dlp found on a page: the video's title and every available stream.
+class MediaInfo {
+  MediaInfo({
+    required this.id,
+    required this.title,
+    required this.pageUrl,
+    required this.formats,
+    this.thumbnail,
+    this.duration,
+    this.uploader,
+    this.site,
+    this.isLive = false,
+    this.headers = const {},
+  });
+
+  /// Parses `yt-dlp --dump-single-json` output.
+  factory MediaInfo.fromYtdlpJson(String text) {
+    final j = jsonDecode(text) as Map<String, dynamic>;
+    final topHeaders = _headers(j['http_headers']);
+    final formats = <MediaFormat>[
+      for (final f in (j['formats'] as List<dynamic>? ?? const []))
+        if (f is Map<String, dynamic>) MediaFormat.fromJson(f, topHeaders),
+    ];
+    // A page with one file has no format list, only the file itself.
+    if (formats.isEmpty && j['url'] is String) {
+      formats.add(MediaFormat.fromJson(j, topHeaders));
+    }
+    return MediaInfo(
+      id: '${j['id'] ?? ''}',
+      title: (j['title'] as String?)?.trim().isNotEmpty == true ? (j['title'] as String).trim() : 'video',
+      pageUrl: (j['webpage_url'] ?? j['original_url'] ?? '') as String,
+      formats: formats.where((f) => f.usable).toList(),
+      thumbnail: j['thumbnail'] as String?,
+      duration: (j['duration'] as num?)?.toDouble(),
+      uploader: (j['uploader'] ?? j['channel']) as String?,
+      site: (j['extractor_key'] ?? j['extractor']) as String?,
+      isLive: j['is_live'] == true,
+      headers: topHeaders,
+    );
+  }
+
+  final String id;
+  final String title;
+  final String pageUrl;
+  final List<MediaFormat> formats;
+  final String? thumbnail;
+
+  /// Seconds.
+  final double? duration;
+  final String? uploader;
+  final String? site;
+  final bool isLive;
+  final Map<String, String> headers;
+}
+
+/// One stream yt-dlp can get: video, audio, or both.
+class MediaFormat {
+  MediaFormat({
+    required this.formatId,
+    required this.ext,
+    required this.url,
+    required this.protocol,
+    this.width,
+    this.height,
+    this.fps,
+    this.vcodec,
+    this.acodec,
+    this.bitrate,
+    this.audioBitrate,
+    this.fileSize,
+    this.note,
+    this.headers = const {},
+  });
+
+  factory MediaFormat.fromJson(Map<String, dynamic> f, Map<String, String> fallbackHeaders) {
+    final headers = _headers(f['http_headers']);
+    return MediaFormat(
+      formatId: '${f['format_id'] ?? '0'}',
+      ext: (f['ext'] as String? ?? 'mp4').toLowerCase(),
+      url: f['url'] as String? ?? '',
+      protocol: (f['protocol'] as String? ?? 'https').toLowerCase(),
+      width: (f['width'] as num?)?.toInt(),
+      height: (f['height'] as num?)?.toInt(),
+      fps: (f['fps'] as num?)?.toDouble(),
+      vcodec: f['vcodec'] as String?,
+      acodec: f['acodec'] as String?,
+      bitrate: (f['tbr'] as num?)?.toDouble(),
+      audioBitrate: (f['abr'] as num?)?.toDouble(),
+      fileSize: ((f['filesize'] ?? f['filesize_approx']) as num?)?.toInt(),
+      note: f['format_note'] as String?,
+      headers: headers.isEmpty ? fallbackHeaders : headers,
+    );
+  }
+
+  final String formatId;
+  final String ext;
+  final String url;
+  final String protocol;
+  final int? width;
+  final int? height;
+  final double? fps;
+  final String? vcodec;
+  final String? acodec;
+
+  /// Total bitrate, kbit/s.
+  final double? bitrate;
+
+  /// Audio bitrate, kbit/s.
+  final double? audioBitrate;
+  final int? fileSize;
+  final String? note;
+  final Map<String, String> headers;
+
+  static bool _none(String? codec) => codec == 'none';
+
+  /// yt-dlp leaves both codecs empty for plain video files: treat those as video with sound.
+  bool get _unknownCodecs => vcodec == null && acodec == null;
+
+  bool get hasVideo => !_none(vcodec) && (vcodec != null || _unknownCodecs);
+  bool get hasAudio => !_none(acodec) && (acodec != null || _unknownCodecs);
+
+  /// A plain file MDM's own engine can fetch with several connections.
+  bool get direct => protocol == 'https' || protocol == 'http';
+
+  /// Storyboards and other things that aren't real streams.
+  bool get usable => url.isNotEmpty && protocol != 'mhtml' && ext != 'mhtml' && (hasVideo || hasAudio);
+
+  /// Size in bytes, known or worked out from the bitrate.
+  int? sizeFor(double? duration) {
+    if (fileSize != null) {
+      return fileSize;
+    }
+    final kbps = bitrate ?? audioBitrate;
+    if (kbps == null || duration == null) {
+      return null;
+    }
+    return (kbps * 1000 / 8 * duration).round();
+  }
+}
+
+Map<String, String> _headers(Object? value) {
+  if (value is! Map) {
+    return const {};
+  }
+  return {for (final e in value.entries) '${e.key}': '${e.value}'};
+}

@@ -1,32 +1,26 @@
-import 'package:flutter/material.dart';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mdm/src/app.dart';
+import 'package:mdm/src/data/download_manager.dart';
+import 'package:mdm/src/platform/platform_bridge.dart';
 
 void main() {
-  testWidgets('home screen shows the app name and the link box', (tester) async {
-    await tester.pumpWidget(const MdmApp());
+  testWidgets('home screen shows the link box and the empty list', (tester) async {
+    final dir = await tester.runAsync(() => Directory.systemTemp.createTemp('mdm_ui_'));
+    final manager = DownloadManager(platform: PlatformBridge(fallbackDir: dir!.path));
+    await tester.runAsync(manager.init);
+    await tester.pumpWidget(MdmApp(manager: manager));
+    await tester.pump();
 
     expect(find.text('MDM'), findsOneWidget);
     expect(find.text('Paste a video link'), findsOneWidget);
     expect(find.text('No downloads yet'), findsOneWidget);
-  });
-
-  testWidgets('Download with an empty box asks for a link', (tester) async {
-    await tester.pumpWidget(const MdmApp());
 
     await tester.tap(find.text('Download'));
     await tester.pump();
-
     expect(find.text('Paste a link first.'), findsOneWidget);
-  });
 
-  testWidgets('Download with a link confirms it', (tester) async {
-    await tester.pumpWidget(const MdmApp());
-
-    await tester.enterText(find.byType(TextField), 'https://example.com/video.mp4');
-    await tester.tap(find.text('Download'));
-    await tester.pump();
-
-    expect(find.text('Got it. Downloading arrives in the next phase.'), findsOneWidget);
+    await tester.runAsync(() => dir.delete(recursive: true));
   });
 }

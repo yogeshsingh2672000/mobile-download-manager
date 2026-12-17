@@ -18,8 +18,8 @@ Nothing needs to be installed on the PC. Every push to `main` runs [`.github/wor
 3. **iPhone app:** builds an unsigned `.ipa`. AltStore signs it with your Apple ID when you install it.
 4. **Publish:** puts both files on a new GitHub release.
 
-The `android/` and `ios/` folders are not in the repo: the build generates them with `flutter create` ([`tool/ci/prepare_platforms.sh`](tool/ci/prepare_platforms.sh)). MDM's own native code will live in plugin packages under `packages/`.
+MDM's native code lives in `android/app/src/main/kotlin/` (background service, share menu, notifications, files) and `ios/Runner/AppDelegate.swift`. Both talk to Flutter over one channel, `mdm/platform` ([`lib/src/platform/platform_bridge.dart`](lib/src/platform/platform_bridge.dart)).
 
 ## Signing key
 
-The Android key never goes in the repo. The build reads it from these repository secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_ALIAS`. Keep a backup of the key file and its password: without them, a new APK can't install over the old app.
+The Android key never goes in the repo. The build reads it from these repository secrets: `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`. Keep a backup of the key file and its password: without them, a new APK can't install over the old app.
