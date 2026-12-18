@@ -58,6 +58,7 @@ class _AddSheetState extends State<_AddSheet> {
   final TextEditingController _name = TextEditingController();
   String _checkingText = 'Checking the link…';
   bool _checking = true;
+  bool _starting = false;
   String? _error;
   FileInfo? _file;
   MediaInfo? _media;
@@ -115,11 +116,20 @@ class _AddSheetState extends State<_AddSheet> {
     final manager = ManagerScope.read(context);
     setState(() => _checkingText = 'Finding the video…');
     try {
-      final info = await manager.findMedia(widget.url, headers: widget.from?.headers ?? const {});
+      var info = await manager.findMedia(widget.url, headers: widget.from?.headers ?? const {});
       if (!mounted) {
         return;
       }
-      final choices = info.isLive ? const <QualityChoice>[] : qualityChoices(info);
+      // A stream caught in the browser is named after its address ("x36xhzz");
+      // the page's title says more.
+      final pageTitle = widget.from?.pageTitle?.trim() ?? '';
+      final addressName = Uri.tryParse(widget.url)?.pathSegments.where((s) => s.isNotEmpty).lastOrNull ?? '';
+      if (pageTitle.isNotEmpty && (info.title == 'video' || addressName.startsWith(info.title))) {
+        info = info.withTitle(pageTitle);
+      }
+      final choices = info.isLive
+          ? const <QualityChoice>[]
+          : qualityChoices(info, appleOnly: manager.platform.appleMediaOnly, mp3: manager.platform.canMakeMp3);
       setState(() {
         _media = info;
         _choices = choices;
@@ -127,7 +137,9 @@ class _AddSheetState extends State<_AddSheet> {
         if (info.isLive) {
           _error = 'This is a live stream. Recording live streams is not supported yet.';
         } else if (choices.isEmpty) {
-          _error = 'MDM found the page but no video it can download.';
+          _error = manager.platform.appleMediaOnly
+              ? 'This video only comes as a stream iPhone can\'t save yet (HLS/DASH).'
+              : 'MDM found the page but no video it can download.';
         }
       });
     } on MediaToolError catch (e) {
@@ -177,9 +189,13 @@ class _AddSheetState extends State<_AddSheet> {
   }
 
   Future<void> _startMedia(QualityChoice choice) async {
+    if (_starting) {
+      return;
+    }
     final manager = ManagerScope.read(context);
     final navigator = Navigator.of(context);
     HapticFeedback.mediumImpact();
+    setState(() => _starting = true);
     await manager.ensurePermissions();
     manager.addMedia(_media!, choice, pageUrl: widget.url);
     navigator.pop();
@@ -219,6 +235,8 @@ class _AddSheetState extends State<_AddSheet> {
                 )
               else if (_file != null)
                 ..._fileDetails(theme, _file!)
+              else if (_starting)
+                const _Checking(text: 'Starting…')
               else if (_choices.isNotEmpty)
                 _QualityMenu(choices: _choices, onPick: _startMedia),
             ],

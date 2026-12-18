@@ -23,6 +23,7 @@ class MediaRunner {
     required this.onChange,
     required this.onCheckpoint,
     required this.log,
+    required this.findMedia,
   });
 
   final DownloadItem item;
@@ -32,6 +33,10 @@ class MediaRunner {
   final void Function() onChange;
   final void Function() onCheckpoint;
   final void Function(String message) log;
+
+  /// Asks again what the page has (yt-dlp, or the YouTube library on iPhone),
+  /// for fresh stream addresses.
+  final Future<MediaInfo> Function(String url, Map<String, String> headers) findMedia;
   int _maxConnections;
 
   DownloadTask? _task;
@@ -123,7 +128,7 @@ class MediaRunner {
       throw _Stop();
     }
     if (job.toMp3) {
-      await _ffmpeg('Converting to MP3…', ['-y', '-i', target, '-vn', '-c:a', 'libmp3lame', '-q:a', '2', out]);
+      await _finishing('Converting to MP3…', () => platform.toMp3(target, out));
       await _delete(target);
     }
     return out;
@@ -180,15 +185,12 @@ class MediaRunner {
     final out = _finalPath();
     final paths = [for (final p in job.parts) p.path!];
     if (paths.length >= 2) {
-      await _ffmpeg('Joining video and sound…', [
-        '-y', '-i', paths[0], '-i', paths[1], //
-        '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', out,
-      ]);
+      await _finishing('Joining video and sound…', () => platform.joinVideoAudio(paths[0], paths[1], out));
     } else if (job.toMp3) {
-      await _ffmpeg('Converting to MP3…', ['-y', '-i', paths[0], '-vn', '-c:a', 'libmp3lame', '-q:a', '2', out]);
+      await _finishing('Converting to MP3…', () => platform.toMp3(paths[0], out));
     } else if (job.parts.single.ext == 'm4a' || job.container == 'm4a') {
       // Sound-only streams are often stored in pieces; tidy them into a normal M4A.
-      await _ffmpeg('Finishing…', ['-y', '-i', paths[0], '-vn', '-c', 'copy', out]);
+      await _finishing('Finishing…', () => platform.tidyAudio(paths[0], out));
     } else {
       await _move(paths[0], out);
     }
@@ -301,7 +303,7 @@ class MediaRunner {
 
   /// Stream addresses expire after some hours; get current ones for the same streams.
   Future<void> _refreshAddresses() async {
-    final info = MediaInfo.fromYtdlpJson(await platform.extract(job.pageUrl, headers: job.headers));
+    final info = await findMedia(job.pageUrl, job.headers);
     for (final part in job.parts) {
       final fresh = info.formats.where((f) => f.formatId == part.formatId).firstOrNull;
       if (fresh == null) {
@@ -316,18 +318,14 @@ class MediaRunner {
 
   // ───────────────────────────── finishing ─────────────────────────────
 
-  Future<void> _ffmpeg(String stage, List<String> args) async {
+  Future<void> _finishing(String stage, Future<void> Function() work) async {
     item
       ..stage = stage
       ..speed = 0
       ..eta = null
       ..connections = const [];
     onChange();
-    final (code, output) = await platform.ffmpeg(args);
-    if (code != 0) {
-      final last = output.trim().split('\n').where((l) => l.trim().isNotEmpty).lastOrNull ?? 'unknown error';
-      throw MediaToolError('FFmpeg failed: $last');
-    }
+    await work();
   }
 
   static Future<void> _move(String from, String to) async {

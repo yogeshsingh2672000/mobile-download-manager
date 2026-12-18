@@ -1,3 +1,4 @@
+import AVFoundation
 import Flutter
 import Photos
 import UIKit
@@ -73,6 +74,15 @@ final class MdmPlatform: NSObject, UIDocumentInteractionControllerDelegate {
       result(nil)
     case "saveToPhotos":
       saveToPhotos(path: args["path"] as? String ?? "", result: result)
+    case "mux":
+      mux(
+        video: args["video"] as? String ?? "",
+        audio: args["audio"] as? String ?? "",
+        output: args["output"] as? String ?? "",
+        result: result
+      )
+    case "remuxAudio":
+      remuxAudio(input: args["input"] as? String ?? "", output: args["output"] as? String ?? "", result: result)
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -156,6 +166,74 @@ final class MdmPlatform: NSObject, UIDocumentInteractionControllerDelegate {
     top.present(sheet, animated: true)
   }
 
+  /// Joins a video stream and a sound stream into one MP4 without re-encoding
+  /// (the iPhone's stand-in for FFmpeg).
+  private func mux(video: String, audio: String, output: String, result: @escaping FlutterResult) {
+    Task {
+      do {
+        let composition = AVMutableComposition()
+        let videoAsset = AVURLAsset(url: URL(fileURLWithPath: video))
+        let audioAsset = AVURLAsset(url: URL(fileURLWithPath: audio))
+        guard let videoTrack = try await videoAsset.loadTracks(withMediaType: .video).first,
+          let audioTrack = try await audioAsset.loadTracks(withMediaType: .audio).first
+        else {
+          throw MdmMediaError.message("A stream has no video or no sound.")
+        }
+        let videoDuration = try await videoAsset.load(.duration)
+        let audioDuration = try await audioAsset.load(.duration)
+        guard
+          let videoOut = composition.addMutableTrack(
+            withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
+          let audioOut = composition.addMutableTrack(
+            withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+        else {
+          throw MdmMediaError.message("Could not prepare the joined video.")
+        }
+        try videoOut.insertTimeRange(
+          CMTimeRange(start: .zero, duration: videoDuration), of: videoTrack, at: .zero)
+        videoOut.preferredTransform = try await videoTrack.load(.preferredTransform)
+        try audioOut.insertTimeRange(
+          CMTimeRange(start: .zero, duration: CMTimeMinimum(videoDuration, audioDuration)),
+          of: audioTrack, at: .zero)
+        try await MdmPlatform.export(composition, to: output, type: .mp4)
+        DispatchQueue.main.async { result(true) }
+      } catch {
+        DispatchQueue.main.async {
+          result(FlutterError(code: "media", message: "Joining failed: \(error.localizedDescription)", details: nil))
+        }
+      }
+    }
+  }
+
+  /// Rewrites sound stored in pieces as a normal M4A, without re-encoding.
+  private func remuxAudio(input: String, output: String, result: @escaping FlutterResult) {
+    Task {
+      do {
+        try await MdmPlatform.export(AVURLAsset(url: URL(fileURLWithPath: input)), to: output, type: .m4a)
+        DispatchQueue.main.async { result(true) }
+      } catch {
+        DispatchQueue.main.async {
+          result(FlutterError(code: "media", message: "Finishing the sound failed: \(error.localizedDescription)", details: nil))
+        }
+      }
+    }
+  }
+
+  private static func export(_ asset: AVAsset, to output: String, type: AVFileType) async throws {
+    let url = URL(fileURLWithPath: output)
+    try? FileManager.default.removeItem(at: url)
+    guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
+      throw MdmMediaError.message("This kind of video can't be saved on iPhone.")
+    }
+    session.outputURL = url
+    session.outputFileType = type
+    session.shouldOptimizeForNetworkUse = false
+    await session.export()
+    if session.status != .completed {
+      throw session.error ?? MdmMediaError.message("Export stopped (\(session.status.rawValue)).")
+    }
+  }
+
   private func saveToPhotos(path: String, result: @escaping FlutterResult) {
     PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
       guard status == .authorized || status == .limited else {
@@ -173,6 +251,16 @@ final class MdmPlatform: NSObject, UIDocumentInteractionControllerDelegate {
       }) { ok, _ in
         DispatchQueue.main.async { result(ok) }
       }
+    }
+  }
+}
+
+enum MdmMediaError: LocalizedError {
+  case message(String)
+
+  var errorDescription: String? {
+    switch self {
+    case .message(let text): return text
     }
   }
 }

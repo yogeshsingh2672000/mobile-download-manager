@@ -233,9 +233,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
                         allowsInlineMediaPlayback: true,
                         useOnDownloadStart: true,
                         supportMultipleWindows: false,
-                        // Draw the page inside Flutter (texture mode): with the default
-                        // hybrid mode, sheets opened over the page end up hidden behind it.
-                        useHybridComposition: false,
+                        // Keep Android's default (hybrid) mode: in texture mode the page's
+                        // video shows black. Nothing is drawn over the page except the
+                        // Download button; caught videos open on their own page.
                       ),
                       initialUserScripts: UnmodifiableListView([
                         UserScript(

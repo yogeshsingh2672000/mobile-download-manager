@@ -12,6 +12,7 @@ import '../media/media_info.dart';
 import '../media/media_job.dart';
 import '../media/media_runner.dart';
 import '../media/quality.dart';
+import '../media/youtube_fallback.dart';
 import '../platform/platform_bridge.dart';
 import '../util/format.dart';
 import 'download_item.dart';
@@ -93,7 +94,27 @@ class DownloadManager extends ChangeNotifier {
 
   /// Asks yt-dlp what videos a web page has. On failure it updates yt-dlp once
   /// (sites change often) and tries again.
+  ///
+  /// Without yt-dlp (iPhone), YouTube goes through youtube_explode_dart, and
+  /// other sites through the browser. On Android that library is also the
+  /// backup when yt-dlp fails on YouTube.
   Future<MediaInfo> findMedia(String url, {Map<String, String> headers = const {}}) async {
+    if (!platform.hasYtdlp) {
+      if (isYouTube(url)) {
+        return _youtube(url);
+      }
+      final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
+      if (path.endsWith('.m3u8') || path.endsWith('.mpd')) {
+        throw const MediaToolError(
+          'This is a stream made of many small pieces (HLS/DASH). Saving those on iPhone '
+          'is not ready yet; plain video files and YouTube work.',
+        );
+      }
+      throw const MediaToolError(
+        'On iPhone, MDM finds YouTube videos by link. For other sites, open the page '
+        'in MDM\'s browser and play the video: MDM catches it.',
+      );
+    }
     try {
       return MediaInfo.fromYtdlpJson(await platform.extract(url, headers: headers));
     } on MediaToolError catch (first) {
@@ -101,15 +122,28 @@ class DownloadManager extends ChangeNotifier {
         rethrow;
       }
       final status = await platform.ytdlpUpdate();
-      if (status != 'DONE') {
-        throw MediaToolError(friendlyMediaError(first.message));
+      if (status == 'DONE') {
+        settings.lastYtdlpUpdate = DateTime.now().millisecondsSinceEpoch;
+        try {
+          return MediaInfo.fromYtdlpJson(await platform.extract(url, headers: headers));
+        } on MediaToolError catch (second) {
+          if (!isYouTube(url)) {
+            throw MediaToolError(friendlyMediaError(second.message));
+          }
+        }
       }
-      settings.lastYtdlpUpdate = DateTime.now().millisecondsSinceEpoch;
-      try {
-        return MediaInfo.fromYtdlpJson(await platform.extract(url, headers: headers));
-      } on MediaToolError catch (second) {
-        throw MediaToolError(friendlyMediaError(second.message));
+      if (isYouTube(url)) {
+        return _youtube(url);
       }
+      throw MediaToolError(friendlyMediaError(first.message));
+    }
+  }
+
+  Future<MediaInfo> _youtube(String url) async {
+    try {
+      return await youtubeInfo(url);
+    } catch (e) {
+      throw MediaToolError('Could not read this YouTube video: $e');
     }
   }
 
@@ -373,6 +407,7 @@ class DownloadManager extends ChangeNotifier {
       },
       onCheckpoint: _saveSoon,
       log: (m) => _addLog(item.id, m),
+      findMedia: (url, headers) => findMedia(url, headers: headers),
     );
     _media[item.id] = runner;
     _changed();

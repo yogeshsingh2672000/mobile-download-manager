@@ -48,10 +48,14 @@ class QualityChoice {
 
 /// The quality menu for [info]: one entry per video resolution (best first),
 /// then sound-only entries.
-List<QualityChoice> qualityChoices(MediaInfo info) {
+///
+/// [appleOnly] (iPhone) keeps what AVFoundation can join and save: plain-file
+/// MP4/H.264/HEVC video and AAC sound, and no MP3 (there is no encoder).
+List<QualityChoice> qualityChoices(MediaInfo info, {bool appleOnly = false, bool mp3 = true}) {
   final duration = info.duration;
-  final videos = info.formats.where((f) => f.hasVideo).toList();
-  final audios = info.formats.where((f) => f.hasAudio && !f.hasVideo).toList();
+  final usable = appleOnly ? info.formats.where(_appleFriendly).toList() : info.formats;
+  final videos = usable.where((f) => f.hasVideo).toList();
+  final audios = usable.where((f) => f.hasAudio && !f.hasVideo).toList();
 
   MediaFormat? bestAudio({required bool forMp4}) {
     final matching = audios.where((a) => forMp4 ? _isMp4Audio(a) : a.ext == 'webm').toList();
@@ -119,9 +123,22 @@ List<QualityChoice> qualityChoices(MediaInfo info) {
       audio: m4a,
       size: m4a.sizeFor(duration),
     ));
-    choices.add(QualityChoice(label: 'Audio', container: 'mp3', audio: m4a, toMp3: true, size: m4a.sizeFor(duration)));
+    if (mp3 && !appleOnly) {
+      choices.add(QualityChoice(label: 'Audio', container: 'mp3', audio: m4a, toMp3: true, size: m4a.sizeFor(duration)));
+    }
   }
   return choices;
+}
+
+bool _appleFriendly(MediaFormat f) {
+  if (!f.direct) {
+    return false;
+  }
+  final v = (f.vcodec ?? '').toLowerCase();
+  final a = (f.acodec ?? '').toLowerCase();
+  final videoOk = !f.hasVideo || v.startsWith('avc') || v.startsWith('hvc') || v.startsWith('hev') || (v.isEmpty && f.ext == 'mp4');
+  final audioOk = !f.hasAudio || a.startsWith('mp4a') || (a.isEmpty && (f.ext == 'm4a' || f.ext == 'mp4'));
+  return videoOk && audioOk;
 }
 
 String _label(int? height) {

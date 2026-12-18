@@ -32,7 +32,7 @@ class MediaInfo {
       title: (j['title'] as String?)?.trim().isNotEmpty == true ? (j['title'] as String).trim() : 'video',
       pageUrl: (j['webpage_url'] ?? j['original_url'] ?? '') as String,
       formats: formats.where((f) => f.usable).toList(),
-      thumbnail: j['thumbnail'] as String?,
+      thumbnail: _thumbnail(j),
       duration: (j['duration'] as num?)?.toDouble(),
       uploader: (j['uploader'] ?? j['channel']) as String?,
       site: (j['extractor_key'] ?? j['extractor']) as String?,
@@ -45,6 +45,20 @@ class MediaInfo {
   final String title;
   final String pageUrl;
   final List<MediaFormat> formats;
+
+  /// The same video under a better title.
+  MediaInfo withTitle(String newTitle) => MediaInfo(
+        id: id,
+        title: newTitle,
+        pageUrl: pageUrl,
+        formats: formats,
+        thumbnail: thumbnail,
+        duration: duration,
+        uploader: uploader,
+        site: site,
+        isLive: isLive,
+        headers: headers,
+      );
   final String? thumbnail;
 
   /// Seconds.
@@ -138,6 +152,17 @@ class MediaFormat {
     }
     return (kbps * 1000 / 8 * duration).round();
   }
+}
+
+/// The page's picture. For YouTube, `hqdefault.jpg` always exists, while the
+/// "best" picture yt-dlp names may not (old videos have no maxresdefault).
+String? _thumbnail(Map<String, dynamic> j) {
+  final site = '${j['extractor_key'] ?? j['extractor'] ?? ''}'.toLowerCase();
+  final id = j['id'];
+  if (site == 'youtube' && id is String && id.isNotEmpty) {
+    return 'https://i.ytimg.com/vi/$id/hqdefault.jpg';
+  }
+  return j['thumbnail'] as String?;
 }
 
 Map<String, String> _headers(Object? value) {

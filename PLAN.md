@@ -53,10 +53,15 @@ Tested on an Android 16 emulator on the PC, unless marked otherwise.
 - **Phase 3, done on Android:** yt-dlp through youtubedl-android 0.18.1, which bundles QuickJS for YouTube.
   - A YouTube link gives a quality menu, then video and sound download through MDM's engine and FFmpeg joins them into an MP4 with both tracks.
   - yt-dlp's cache is on, so YouTube's JavaScript challenge is solved once per player version.
-- **Phase 4, mostly done:** the in-app browser catches HLS streams while they play (hls.js demo: up to 5 streams caught).
-  - The caught videos open as their own page (re-tested, works).
-  - Picking the main playlist makes yt-dlp list its qualities: 1080p (~470 MB) down to 184p.
-  - **Open issue:** tapping a quality in that sheet did nothing on the emulator; the same tap works for YouTube links from the home screen. Check this first: it could be lost taps on the overloaded emulator, or a real bug.
+- **Phase 4, done on Android:**
+  - The in-app browser catches HLS streams while they play, and they open on their own page.
+  - yt-dlp lists the stream's qualities, and the chosen one downloads: the hls.js demo stream came out as a correct 10 min 35 s MP4 with picture and sound.
+  - The "dead taps" were the emulator's software graphics freezing on a playing web video ("MDM isn't responding"), not an MDM bug.
+- **Phase 5 (iPhone), started 18 Dec:**
+  - GitHub builds the iPhone app successfully.
+  - YouTube on iPhone uses youtube_explode_dart, tested on a real video with MDM's engine downloading the streams. It's also Android's backup when yt-dlp fails on YouTube.
+  - Picture and sound are joined with AVFoundation (Swift), not FFmpeg.
+  - The iPhone quality menu only offers MP4/H.264/HEVC video and AAC sound, and no MP3.
 - **Changes from the original plan:**
   - State uses Flutter's own ChangeNotifier, not Riverpod.
   - Data is stored as one JSON file, not Drift.
@@ -64,18 +69,16 @@ Tested on an Android 16 emulator on the PC, unless marked otherwise.
   - On Android, yt-dlp downloads HLS/DASH and FFmpeg comes from youtubedl-android (no ffmpeg_kit).
   - The android/ and ios/ folders are in the repo.
 
-## Next session (Phase 5, iPhone, then the final push)
-1. Commit and push. Fix the GitHub build: Android signing with the corrected key, and the first iPhone compile (AppDelegate.swift, flutter_inappwebview 6.2.0-beta.3).
-2. iPhone video finding: youtube_explode_dart for YouTube first (quick), then try yt-dlp with Python inside the app.
-3. iPhone joining: AVFoundation instead of FFmpeg (pick MP4 + M4A streams).
-4. iPhone HLS from the browser: a Dart HLS downloader (port of CDM's media crate), since yt-dlp may not run there.
+## Next (Phase 5, iPhone, then the final push)
+1. Done: push, GitHub build (Android signed APK + iPhone IPA), iPhone YouTube, AVFoundation joining.
+2. Install the IPA with AltStore and test on the real iPhone.
+3. Later: yt-dlp with Python inside the iPhone app (more sites).
+4. iPhone HLS from the browser: a Dart HLS downloader (port of CDM's media crate).
 5. Background downloads on iPhone: hand unfinished pieces to URLSession.
 6. iPhone share menu (Share Extension; its Xcode target is added during the cloud build).
 7. Install on your phones: the APK from GitHub Releases, and the IPA through AltStore (walkthrough).
 8. Small items:
-   - first, the quality-tap issue above
-   - browser catches should use the page's title, not the address ("x36xhzz")
-   - thumbnail missing for very old YouTube videos
+   - done: browser catches now use the page's title; YouTube thumbnails use hqdefault.jpg
    - set-up note: the PC's IPv6 route to GitHub's download server is broken, so local Java builds use `-Djava.net.preferIPv4Stack=true`
 
 ## Risks

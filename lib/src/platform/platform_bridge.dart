@@ -82,6 +82,47 @@ class PlatformBridge {
     return ((r?['code'] as int?) ?? -1, '${r?['log'] ?? ''}');
   }
 
+  /// True where yt-dlp runs (Android). The iPhone finds YouTube videos with
+  /// youtube_explode_dart and everything else through the browser.
+  bool get hasYtdlp => !Platform.isIOS;
+
+  /// True where MDM can make MP3s (Android, with FFmpeg). iPhone keeps M4A.
+  bool get canMakeMp3 => !Platform.isIOS;
+
+  /// True where only Apple-friendly streams can be joined (MP4 video, M4A sound).
+  bool get appleMediaOnly => Platform.isIOS;
+
+  /// Joins a video stream and a sound stream into [output] without re-encoding:
+  /// FFmpeg on Android, AVFoundation on iPhone.
+  Future<void> joinVideoAudio(String video, String audio, String output) async {
+    if (Platform.isIOS) {
+      await _invokeMedia<bool>('mux', {'video': video, 'audio': audio, 'output': output});
+      return;
+    }
+    await _ffmpegOrThrow(['-y', '-i', video, '-i', audio, '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', output]);
+  }
+
+  /// Rewrites a sound-only stream (often stored in pieces) as a normal M4A.
+  Future<void> tidyAudio(String input, String output) async {
+    if (Platform.isIOS) {
+      await _invokeMedia<bool>('remuxAudio', {'input': input, 'output': output});
+      return;
+    }
+    await _ffmpegOrThrow(['-y', '-i', input, '-vn', '-c', 'copy', output]);
+  }
+
+  /// Converts sound to MP3 (Android only; see [canMakeMp3]).
+  Future<void> toMp3(String input, String output) =>
+      _ffmpegOrThrow(['-y', '-i', input, '-vn', '-c:a', 'libmp3lame', '-q:a', '2', output]);
+
+  Future<void> _ffmpegOrThrow(List<String> args) async {
+    final (code, output) = await ffmpeg(args);
+    if (code != 0) {
+      final last = output.trim().split('\n').where((l) => l.trim().isNotEmpty).lastOrNull ?? 'unknown error';
+      throw MediaToolError('FFmpeg failed: $last');
+    }
+  }
+
   /// Updates yt-dlp; null when that failed.
   Future<String?> ytdlpUpdate() async {
     try {
