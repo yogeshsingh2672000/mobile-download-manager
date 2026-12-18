@@ -11,6 +11,7 @@ class MediaJob {
     required this.parts,
     this.thumbnail,
     this.toMp3 = false,
+    this.viaHls = false,
     this.headers = const {},
   });
 
@@ -22,6 +23,7 @@ class MediaJob {
         viaYtdlp: j['viaYtdlp'] as bool? ?? false,
         thumbnail: j['thumbnail'] as String?,
         toMp3: j['toMp3'] as bool? ?? false,
+        viaHls: j['viaHls'] as bool? ?? false,
         headers: (j['headers'] as Map<String, dynamic>? ?? const {}).cast<String, String>(),
         parts: [for (final p in j['parts'] as List<dynamic>? ?? const []) MediaPart.fromJson(p as Map<String, dynamic>)],
       );
@@ -39,6 +41,9 @@ class MediaJob {
 
   /// True when yt-dlp downloads it (streams made of many small pieces).
   final bool viaYtdlp;
+
+  /// True when MDM's own HLS downloader fetches it (streams caught in the browser).
+  final bool viaHls;
   final Map<String, String> headers;
 
   /// Streams MDM's engine downloads one after the other (video, then sound).
@@ -52,6 +57,7 @@ class MediaJob {
         'toMp3': toMp3,
         'formatSelector': formatSelector,
         'viaYtdlp': viaYtdlp,
+        'viaHls': viaHls,
         'headers': headers,
         'parts': [for (final p in parts) p.toJson()],
       };
@@ -68,6 +74,8 @@ class MediaPart {
     this.done = false,
     this.path,
     this.checkpoint,
+    this.segmentsDone = 0,
+    this.bytesDone = 0,
   });
 
   factory MediaPart.fromJson(Map<String, dynamic> j) => MediaPart(
@@ -79,6 +87,8 @@ class MediaPart {
         done: j['done'] as bool? ?? false,
         path: j['path'] as String?,
         checkpoint: j['checkpoint'] == null ? null : Checkpoint.fromJson(j['checkpoint'] as Map<String, dynamic>),
+        segmentsDone: j['segmentsDone'] as int? ?? 0,
+        bytesDone: j['bytesDone'] as int? ?? 0,
       );
 
   final String formatId;
@@ -94,6 +104,10 @@ class MediaPart {
   String? path;
   Checkpoint? checkpoint;
 
+  /// HLS progress: pieces written, and the file's size after them (to resume).
+  int segmentsDone;
+  int bytesDone;
+
   Map<String, dynamic> toJson() => {
         'formatId': formatId,
         'url': url,
@@ -103,5 +117,7 @@ class MediaPart {
         'done': done,
         'path': path,
         'checkpoint': checkpoint?.toJson(),
+        'segmentsDone': segmentsDone,
+        'bytesDone': bytesDone,
       };
 }

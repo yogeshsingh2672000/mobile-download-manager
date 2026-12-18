@@ -11,6 +11,7 @@ class QualityChoice {
     this.toMp3 = false,
     this.size,
     this.fps,
+    this.hls = false,
   });
 
   /// "1080p", "4K", "Audio".
@@ -30,10 +31,13 @@ class QualityChoice {
   final int? size;
   final double? fps;
 
+  /// A caught HLS stream MDM downloads itself (with repair of disguised pieces).
+  final bool hls;
+
   bool get audioOnly => video == null;
 
   /// True when yt-dlp must fetch it (streams made of many small pieces).
-  bool get viaYtdlp => (video != null && !video!.direct) || (audio != null && !audio!.direct);
+  bool get viaYtdlp => !hls && ((video != null && !video!.direct) || (audio != null && !audio!.direct));
 
   /// yt-dlp's format selector, e.g. "137+140".
   String get formatSelector => [video?.formatId, audio?.formatId].whereType<String>().join('+');

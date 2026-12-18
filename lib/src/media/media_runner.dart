@@ -5,6 +5,7 @@ import '../data/download_item.dart';
 import '../engine/engine.dart';
 import '../engine/names.dart';
 import '../platform/platform_bridge.dart';
+import 'hls.dart';
 import 'media_info.dart';
 import 'media_job.dart';
 
@@ -40,6 +41,7 @@ class MediaRunner {
   int _maxConnections;
 
   DownloadTask? _task;
+  HlsDownload? _hls;
   bool _stopRequested = false;
   bool _cancelled = false;
 
@@ -48,6 +50,7 @@ class MediaRunner {
   void pause() {
     _stopRequested = true;
     _task?.pause();
+    _hls?.stop();
     if (job.viaYtdlp) {
       platform.ytdlpCancel(item.id);
     }
@@ -57,6 +60,7 @@ class MediaRunner {
     _cancelled = true;
     _stopRequested = true;
     _task?.cancel(deletePartial: true);
+    _hls?.stop();
     if (job.viaYtdlp) {
       platform.ytdlpCancel(item.id);
     }
@@ -69,7 +73,11 @@ class MediaRunner {
 
   Future<DownloadOutcome> run() async {
     try {
-      final path = job.viaYtdlp ? await _runYtdlp() : await _runParts();
+      final path = job.viaYtdlp
+          ? await _runYtdlp()
+          : job.viaHls
+              ? await _runHls()
+              : await _runParts();
       if (_stopRequested) {
         return _stopped();
       }
@@ -168,6 +176,86 @@ class MediaRunner {
       _ => 1,
     };
     return (value * scale).round();
+  }
+
+  // ───────────────────────────── MDM's HLS downloads ─────────────────────────────
+
+  /// A stream caught in the browser: MDM fetches the pieces itself (6 at a
+  /// time, with the page's headers), decrypts and repairs them, then FFmpeg
+  /// turns the result into an MP4.
+  Future<String> _runHls() async {
+    final client = HttpClient();
+    final speedClock = Stopwatch()..start();
+    var speedBytes = item.downloaded;
+    try {
+      for (var i = 0; i < job.parts.length; i++) {
+        final part = job.parts[i];
+        if (part.done && part.path != null && File(part.path!).existsSync()) {
+          continue;
+        }
+        if (part.path == null || !File(part.path!).existsSync()) {
+          part
+            ..segmentsDone = 0
+            ..bytesDone = 0
+            ..path = joinPath(partsDir, '${item.id}.${i == 0 ? 'video' : 'audio'}.ts');
+        }
+        final download = HlsDownload(
+          client: client,
+          playlist: Uri.parse(part.url),
+          headers: part.headers,
+          outputPath: part.path!,
+          doneSegments: part.segmentsDone,
+          doneBytes: part.bytesDone,
+          onLog: log,
+          onProgress: (p) {
+            part
+              ..segmentsDone = p.done
+              ..bytesDone = p.bytes;
+            final others = job.parts.where((o) => !identical(o, part)).fold<int>(0, (sum, o) => sum + o.bytesDone);
+            final estimate = p.done == 0 ? null : (p.bytes / p.done * p.total).round();
+            item
+              ..downloaded = others + p.bytes
+              ..size = estimate == null ? item.size : others + estimate;
+            final seconds = speedClock.elapsedMilliseconds / 1000;
+            if (seconds >= 1) {
+              item.speed = (item.downloaded - speedBytes) / seconds;
+              speedBytes = item.downloaded;
+              speedClock
+                ..reset()
+                ..start();
+              final size = item.size;
+              item.eta = (size != null && item.speed > 1)
+                  ? Duration(seconds: ((size - item.downloaded) / item.speed).round().clamp(0, 1 << 30))
+                  : null;
+            }
+            onChange();
+            onCheckpoint();
+          },
+        );
+        _hls = download;
+        final finished = await download.run();
+        _hls = null;
+        if (!finished || _stopRequested) {
+          throw _Stop();
+        }
+        part.done = true;
+        onCheckpoint();
+      }
+    } finally {
+      client.close(force: true);
+    }
+    await Directory(item.dir).create(recursive: true);
+    final out = _finalPath();
+    final paths = [for (final p in job.parts) p.path!];
+    if (paths.length >= 2) {
+      await _finishing('Joining video and sound…', () => platform.joinVideoAudio(paths[0], paths[1], out));
+    } else {
+      await _finishing('Finishing…', () => platform.remux(paths[0], out));
+    }
+    for (final p in paths) {
+      await _delete(p);
+    }
+    return out;
   }
 
   // ───────────────────────────── MDM-engine downloads ─────────────────────────────

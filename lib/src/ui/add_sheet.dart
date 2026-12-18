@@ -15,11 +15,15 @@ import 'scope.dart';
 /// Where a link was found in MDM's browser: the page, its cookies and title.
 /// Protected videos only download with the page's Referer and cookies.
 class LinkContext {
-  const LinkContext({this.referrer, this.cookies, this.pageTitle});
+  const LinkContext({this.referrer, this.cookies, this.pageTitle, this.isStream = false});
 
   final String? referrer;
   final String? cookies;
   final String? pageTitle;
+
+  /// The browser saw this is an HLS/DASH playlist (sites often name them .txt
+  /// or .json), so it goes straight to yt-dlp instead of being saved as a file.
+  final bool isStream;
 
   Map<String, String> get headers => {
         if (referrer != null && referrer!.isNotEmpty) 'Referer': referrer!,
@@ -82,7 +86,11 @@ class _AddSheetState extends State<_AddSheet> {
       _error = null;
       _checkingText = 'Checking the link…';
     });
-    if (isVideoSite(widget.url)) {
+    final path = Uri.tryParse(widget.url)?.path.toLowerCase() ?? '';
+    if (widget.from?.isStream == true || path.endsWith('.m3u8')) {
+      return _findStream();
+    }
+    if (isVideoSite(widget.url) || path.endsWith('.mpd')) {
       return _findMedia();
     }
     final manager = ManagerScope.read(context);
@@ -108,6 +116,42 @@ class _AddSheetState extends State<_AddSheet> {
       }
     } on EngineError {
       // The server refused a plain download; yt-dlp may still find something.
+    }
+    await _findMedia();
+  }
+
+  /// A stream caught in the browser (or an .m3u8 link): MDM reads its
+  /// qualities itself; anything that isn't plain HLS goes to yt-dlp.
+  Future<void> _findStream() async {
+    final manager = ManagerScope.read(context);
+    setState(() => _checkingText = 'Reading the stream…');
+    final pageTitle = widget.from?.pageTitle?.trim() ?? '';
+    final name = Uri.tryParse(widget.url)?.pathSegments.where((s) => s.isNotEmpty).lastOrNull ?? 'video';
+    try {
+      final found = await manager.findStream(
+        widget.url,
+        widget.from?.headers ?? const {},
+        pageTitle.isNotEmpty ? pageTitle : name.replaceFirst(RegExp(r'\.[^.]+$'), ''),
+      );
+      if (!mounted) {
+        return;
+      }
+      if (found != null && found.$2.isNotEmpty) {
+        setState(() {
+          _media = found.$1;
+          _choices = found.$2;
+          _checking = false;
+        });
+        return;
+      }
+    } on MediaToolError catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.message;
+          _checking = false;
+        });
+      }
+      return;
     }
     await _findMedia();
   }

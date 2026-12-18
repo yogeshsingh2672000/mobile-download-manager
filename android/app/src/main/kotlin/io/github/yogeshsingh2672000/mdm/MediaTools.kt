@@ -6,6 +6,9 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /**
  * yt-dlp (finds the video on a web page) and FFmpeg (joins picture and sound),
@@ -17,6 +20,13 @@ class MediaTools(
 ) {
     private val pool = Executors.newCachedThreadPool()
     private var ready = false
+
+    /**
+     * yt-dlp's program file is replaced when it updates. Searches and downloads
+     * share it (read lock); an update waits for them and blocks new ones (write
+     * lock), so yt-dlp is never read while half-written ("bad local file header").
+     */
+    private val ytdlpFile = ReentrantReadWriteLock()
 
     private fun ensureReady() {
         synchronized(this) {
@@ -55,7 +65,7 @@ class MediaTools(
             .addOption("--dump-single-json")
             .addOption("--no-playlist")
             .withHeaders(headers)
-        return YoutubeDL.getInstance().execute(request, null, null).out
+        return ytdlpFile.read { YoutubeDL.getInstance().execute(request, null, null).out }
     }
 
     /**
@@ -79,8 +89,10 @@ class MediaTools(
             .addOption("--concurrent-fragments", 8)
             .withHeaders(headers)
         if (mergeFormat != null) request.addOption("--merge-output-format", mergeFormat)
-        YoutubeDL.getInstance().execute(request, id, false) { percent, eta, line ->
-            onProgress(id, percent, eta, line)
+        ytdlpFile.read {
+            YoutubeDL.getInstance().execute(request, id, false) { percent, eta, line ->
+                onProgress(id, percent, eta, line)
+            }
         }
         return output
     }
@@ -104,8 +116,9 @@ class MediaTools(
     }
 
     /** Updates yt-dlp to its newest release; returns DONE or ALREADY_UP_TO_DATE. */
-    fun update(): String =
+    fun update(): String = ytdlpFile.write {
         YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel.STABLE)?.name ?: "UNKNOWN"
+    }
 
     fun version(): String? = YoutubeDL.getInstance().version(app)
 }

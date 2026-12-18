@@ -61,7 +61,12 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // No code shrinking (R8): it renames and strips classes that libraries
+            // create by reflection. It broke yt-dlp's Python setup (Apache Commons
+            // Compress), showing only an error named "sg". The APK grows a few MB,
+            // a fair price for nothing breaking this way again.
+            isMinifyEnabled = false
+            isShrinkResources = false
         }
     }
 }

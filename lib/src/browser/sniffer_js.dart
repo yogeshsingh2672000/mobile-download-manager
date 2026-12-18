@@ -6,6 +6,10 @@
 /// playlists, also when disguised as .txt or .json), <video>/<audio> elements,
 /// and the browser's list of loaded resources. Stream pieces (.ts, .m4s) are
 /// ignored: only whole files and playlists are reported.
+///
+/// It also hands window.open() pop-ups to MDM (`mdmPopup`), which loads
+/// same-site ones in place and drops the rest (ads): Android doesn't tell MDM
+/// where a pop-up opened by a script was going.
 const String snifferJs = r'''
 (function () {
   if (window.__mdmSniffer) return;
@@ -108,6 +112,19 @@ const String snifferJs = r'''
   document.addEventListener('play', scan, true);
   document.addEventListener('loadedmetadata', scan, true);
   setInterval(scan, 3000);
+
+  // Pop-ups
+  window.open = function (url) {
+    try {
+      if (url) {
+        window.flutter_inappwebview.callHandler('mdmPopup', {
+          url: new URL(String(url), location.href).href,
+          tapped: navigator.userActivation ? navigator.userActivation.isActive : true
+        });
+      }
+    } catch (e) {}
+    return null;
+  };
 
   // Everything the page loaded, including what <video> fetched itself.
   try {

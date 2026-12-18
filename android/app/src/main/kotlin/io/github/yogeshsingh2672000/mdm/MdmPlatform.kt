@@ -13,6 +13,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
+import android.util.Log
 import androidx.core.content.FileProvider
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
@@ -62,7 +63,10 @@ class MdmPlatform private constructor(
             main.post {
                 outcome.fold(
                     onSuccess = { result.success(it) },
-                    onFailure = { result.error("media", it.message?.trim()?.takeLast(2000) ?: it.toString(), null) },
+                    onFailure = {
+                        Log.e("MDM", "media call failed", it)
+                        result.error("media", describe(it), null)
+                    },
                 )
             }
         }
@@ -82,6 +86,22 @@ class MdmPlatform private constructor(
             pendingShare = null
             channel.invokeMethod("sharedText", text)
         }
+    }
+
+    /**
+     * A failure in words: the message, or else the error's type, and the cause's
+     * message too. (In release builds class names are shortened, so a bare type
+     * name like "sg" tells the user nothing.)
+     */
+    private fun describe(error: Throwable): String {
+        val parts = mutableListOf<String>()
+        var e: Throwable? = error
+        while (e != null && parts.size < 3) {
+            val text = e.message?.trim()?.takeIf { it.isNotEmpty() }
+            parts.add(text ?: e.javaClass.simpleName.ifEmpty { "error" })
+            e = e.cause
+        }
+        return parts.distinct().joinToString("\n").takeLast(2000)
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {

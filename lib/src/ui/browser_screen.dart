@@ -86,6 +86,23 @@ class _BrowserScreenState extends State<BrowserScreen> {
     HapticFeedback.lightImpact();
   }
 
+  /// A pop-up the page opened with a script: same-site and tapped loads here.
+  void _onPopup(List<dynamic> args) {
+    if (args.isNotEmpty && args.first is Map && (args.first as Map)['tapped'] != false) {
+      _openIfSameSite('${(args.first as Map)['url'] ?? ''}');
+    }
+  }
+
+  void _openIfSameSite(String? url) {
+    final target = Uri.tryParse(url ?? '');
+    if (target == null || !(target.isScheme('http') || target.isScheme('https')) || target.host.isEmpty) {
+      return;
+    }
+    if (_site(target.host) == _site(Uri.tryParse(_pageUrl)?.host ?? '')) {
+      _web?.loadUrl(urlRequest: URLRequest(url: WebUri(target.toString())));
+    }
+  }
+
   /// A web address as typed, or a search for the words.
   void _go(String text) {
     final input = text.trim();
@@ -148,11 +165,23 @@ class _BrowserScreenState extends State<BrowserScreen> {
           await showAddSheet(
             pageContext,
             url,
-            from: LinkContext(referrer: picked?.page ?? pageUrl, cookies: cookies, pageTitle: title),
+            from: LinkContext(
+              referrer: picked?.page ?? pageUrl,
+              cookies: cookies,
+              pageTitle: title,
+              isStream: picked?.kind.startsWith('Stream') ?? false,
+            ),
           );
         },
       ),
     ));
+  }
+
+  /// The site a host belongs to, near enough: its last two labels
+  /// ("player.example.com" → "example.com").
+  static String _site(String host) {
+    final labels = host.toLowerCase().split('.');
+    return labels.length <= 2 ? host.toLowerCase() : labels.sublist(labels.length - 2).join('.');
   }
 
   @override
@@ -232,7 +261,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
                         mediaPlaybackRequiresUserGesture: false,
                         allowsInlineMediaPlayback: true,
                         useOnDownloadStart: true,
-                        supportMultipleWindows: false,
+                        supportMultipleWindows: true,
                         // Keep Android's default (hybrid) mode: in texture mode the page's
                         // video shows black. Nothing is drawn over the page except the
                         // Download button; caught videos open on their own page.
@@ -247,6 +276,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
                       onWebViewCreated: (controller) {
                         _web = controller;
                         controller.addJavaScriptHandler(handlerName: 'mdmMedia', callback: _onMedia);
+                        controller.addJavaScriptHandler(handlerName: 'mdmPopup', callback: _onPopup);
                       },
                       onLoadStart: (controller, url) => setState(() {
                         _loading = true;
@@ -262,6 +292,14 @@ class _BrowserScreenState extends State<BrowserScreen> {
                         if (!FocusScope.of(context).hasFocus) {
                           _address.text = _pageUrl;
                         }
+                      },
+                      // Free video sites open ad pop-ups on almost every tap. A new
+                      // window for the same site (an episode link) loads here; one
+                      // for another site (an ad) is dropped.
+                      // (Script pop-ups come through the page script instead: _onPopup.)
+                      onCreateWindow: (controller, action) async {
+                        _openIfSameSite(action.request.url?.toString());
+                        return false;
                       },
                       // A link the page offers as a download: MDM takes it.
                       onDownloadStarting: (controller, request) {

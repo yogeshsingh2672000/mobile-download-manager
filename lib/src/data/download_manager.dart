@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 
 import '../engine/engine.dart';
 import '../engine/names.dart';
+import '../media/hls_choices.dart';
 import '../media/media_info.dart';
 import '../media/media_job.dart';
 import '../media/media_runner.dart';
@@ -121,7 +122,8 @@ class DownloadManager extends ChangeNotifier {
       if (first.message.contains('not available on this phone')) {
         rethrow;
       }
-      final status = await platform.ytdlpUpdate();
+      // An update waits for running yt-dlp downloads; don't keep the user waiting long.
+      final status = await platform.ytdlpUpdate().timeout(const Duration(seconds: 60), onTimeout: () => null);
       if (status == 'DONE') {
         settings.lastYtdlpUpdate = DateTime.now().millisecondsSinceEpoch;
         try {
@@ -136,6 +138,24 @@ class DownloadManager extends ChangeNotifier {
         return _youtube(url);
       }
       throw MediaToolError(friendlyMediaError(first.message));
+    }
+  }
+
+  /// The qualities of an HLS stream caught in the browser, read by MDM itself.
+  /// Falls back to yt-dlp when it isn't plain HLS.
+  Future<(MediaInfo, List<QualityChoice>)?> findStream(String url, Map<String, String> headers, String title) async {
+    if (platform.appleMediaOnly) {
+      return null;
+    }
+    try {
+      return await inspectHls(url, headers, title: title);
+    } on EngineError catch (e) {
+      if (e.kind == EngineErrorKind.media) {
+        throw MediaToolError(e.message); // DRM and the like: yt-dlp can't help either
+      }
+      return null;
+    } on FormatException {
+      return null; // not HLS (DASH, or a page): yt-dlp's turn
     }
   }
 
@@ -211,6 +231,7 @@ class DownloadManager extends ChangeNotifier {
       toMp3: choice.toMp3,
       formatSelector: choice.formatSelector,
       viaYtdlp: choice.viaYtdlp,
+      viaHls: choice.hls,
       headers: info.headers,
       parts: choice.viaYtdlp
           ? const []

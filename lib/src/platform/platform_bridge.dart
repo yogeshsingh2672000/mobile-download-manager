@@ -102,6 +102,14 @@ class PlatformBridge {
     await _ffmpegOrThrow(['-y', '-i', video, '-i', audio, '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', output]);
   }
 
+  /// Rewrites a downloaded stream (MPEG-TS pieces) as a normal MP4, without re-encoding.
+  Future<void> remux(String input, String output) async {
+    if (Platform.isIOS) {
+      throw const MediaToolError('Saving streams (HLS) on iPhone is not ready yet.');
+    }
+    await _ffmpegOrThrow(['-y', '-i', input, '-c', 'copy', output]);
+  }
+
   /// Rewrites a sound-only stream (often stored in pieces) as a normal M4A.
   Future<void> tidyAudio(String input, String output) async {
     if (Platform.isIOS) {

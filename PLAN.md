@@ -36,7 +36,7 @@
 5. iPhone: first a test version (Python + yt-dlp + JavaScriptCore), then the URLSession hand-off, a Codemagic build, and installing with AltStore.
 6. Polish, then the later features when you ask for them.
 
-## Progress (checkpoint 17 Dec 2026)
+## Progress (checkpoint 18 Dec 2026)
 
 Tested on an Android 16 emulator on the PC, unless marked otherwise.
 
@@ -62,6 +62,13 @@ Tested on an Android 16 emulator on the PC, unless marked otherwise.
   - YouTube on iPhone uses youtube_explode_dart, tested on a real video with MDM's engine downloading the streams. It's also Android's backup when yt-dlp fails on YouTube.
   - Picture and sound are joined with AVFoundation (Swift), not FFmpeg.
   - The iPhone quality menu only offers MP4/H.264/HEVC video and AAC sound, and no MP3.
+- **Android fixes after testing on your phone, 18 Dec** (all tested on a fresh install of the release build, the same kind you install):
+  - The "sg" error: Android's code shrinker (R8) broke yt-dlp's setup in release builds. Shrinking is now off (the APK is a little bigger).
+  - On a fresh install, yt-dlp's first update could rewrite its program while a search read it ("bad local file header"). Searches, downloads and updates now take turns.
+  - YouTube shared from another app: quality menu in ~36 s on first use, MP4 with picture and sound.
+  - Free streaming sites: MDM now downloads caught HLS streams itself (port of CDM's HLS code and repair.rs). Tested on a local test site that copies their tricks: the player inside another site's iframe, a playlist disguised as .txt, a Referer lock, every piece dressed as a PNG and XOR-scrambled. Result: a correct 10 min 34 s MP4 with picture and sound; AES-128 streams are covered by a test. Killing the app halfway resumes where it stopped.
+  - Browser pop-up ads: pop-ups to other sites are dropped; same-site ones (next episode) open in place.
+  - The emulator crashes when a web page plays video (emulated graphics); real phones don't, so the test page loads the stream without playing it.
 - **Changes from the original plan:**
   - State uses Flutter's own ChangeNotifier, not Riverpod.
   - Data is stored as one JSON file, not Drift.
@@ -73,7 +80,7 @@ Tested on an Android 16 emulator on the PC, unless marked otherwise.
 1. Done: push, GitHub build (Android signed APK + iPhone IPA), iPhone YouTube, AVFoundation joining.
 2. Install the IPA with AltStore and test on the real iPhone.
 3. Later: yt-dlp with Python inside the iPhone app (more sites).
-4. iPhone HLS from the browser: a Dart HLS downloader (port of CDM's media crate).
+4. iPhone HLS from the browser: the Dart HLS downloader exists now (Android uses it); iPhone still needs TS→MP4 without FFmpeg.
 5. Background downloads on iPhone: hand unfinished pieces to URLSession.
 6. iPhone share menu (Share Extension; its Xcode target is added during the cloud build).
 7. Install on your phones: the APK from GitHub Releases, and the IPA through AltStore (walkthrough).
