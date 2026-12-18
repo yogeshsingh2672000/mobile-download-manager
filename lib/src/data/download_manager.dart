@@ -6,6 +6,8 @@ import 'dart:isolate';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
 
+import '../browser/site.dart';
+import '../browser/site_cookies.dart';
 import '../engine/engine.dart';
 import '../engine/names.dart';
 import '../media/hls_choices.dart';
@@ -122,6 +124,10 @@ class DownloadManager extends ChangeNotifier {
       if (first.message.contains('not available on this phone')) {
         rethrow;
       }
+      // YouTube is left out: yt-dlp with an account's cookies can get it flagged.
+      if (needsLogin(first.message) && !isYouTube(url)) {
+        return _withLogin(url, headers);
+      }
       // An update waits for running yt-dlp downloads; don't keep the user waiting long.
       final status = await platform.ytdlpUpdate().timeout(const Duration(seconds: 60), onTimeout: () => null);
       if (status == 'DONE') {
@@ -140,6 +146,33 @@ class DownloadManager extends ChangeNotifier {
       throw MediaToolError(friendlyMediaError(first.message));
     }
   }
+
+  /// Asks yt-dlp again with the site's login from MDM's browser.
+  Future<MediaInfo> _withLogin(String url, Map<String, String> headers) async {
+    final site = siteOf(Uri.parse(url).host);
+    final cookies = await siteCookies(url);
+    if (cookies != null) {
+      try {
+        return MediaInfo.fromYtdlpJson(await platform.extract(url, headers: headers, cookies: cookies)).withLogin();
+      } on MediaToolError catch (e) {
+        if (!needsLogin(e.message)) {
+          throw MediaToolError(friendlyMediaError(e.message));
+        }
+      } finally {
+        await _deleteQuietly(cookies);
+      }
+    }
+    throw LoginNeededError(
+      '$site only shows this video to logged-in users. Log in to $site once in '
+      'MDM\'s browser (you stay logged in), then share or paste the link again.',
+      site,
+    );
+  }
+
+  /// The site's login from MDM's browser as a cookies.txt file, or null.
+  /// The caller deletes the file.
+  Future<String?> siteCookies(String url) async =>
+      writeSiteCookies(url, joinPath(await platform.appDataDir(), 'cookies'));
 
   /// The qualities of an HLS stream caught in the browser, read by MDM itself.
   /// Falls back to yt-dlp when it isn't plain HLS.
@@ -232,6 +265,7 @@ class DownloadManager extends ChangeNotifier {
       formatSelector: choice.formatSelector,
       viaYtdlp: choice.viaYtdlp,
       viaHls: choice.hls,
+      login: info.login,
       headers: info.headers,
       parts: choice.viaYtdlp
           ? const []
@@ -325,6 +359,18 @@ class DownloadManager extends ChangeNotifier {
       final cp = part.checkpoint;
       if (cp != null) {
         await _deleteQuietly(cp.partFilePath);
+      }
+    }
+    // yt-dlp's and the HLS downloader's leftovers are all named "<id>.…".
+    if (item.media != null) {
+      try {
+        await for (final f in Directory(_partsDir).list()) {
+          if (f is File && f.uri.pathSegments.last.startsWith('${item.id}.')) {
+            await _deleteQuietly(f.path);
+          }
+        }
+      } on FileSystemException {
+        // The folder is gone: nothing left over.
       }
     }
     if (deleteFile && item.status == DownloadStatus.completed) {
@@ -429,6 +475,7 @@ class DownloadManager extends ChangeNotifier {
       onCheckpoint: _saveSoon,
       log: (m) => _addLog(item.id, m),
       findMedia: (url, headers) => findMedia(url, headers: headers),
+      siteCookies: siteCookies,
     );
     _media[item.id] = runner;
     _changed();

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../browser/site.dart';
 import '../browser/sniffer_js.dart';
 import 'add_sheet.dart';
 import 'glass.dart';
@@ -21,12 +22,15 @@ class BrowserScreen extends StatefulWidget {
 
 /// A video or sound the page loaded.
 class _Found {
-  _Found({required this.url, required this.type, required this.page, required this.title});
+  _Found({required this.url, required this.type, required this.page, required this.title, this.allQualities = false});
 
   final String url;
   final String type;
   final String page;
   final String title;
+
+  /// A main HLS playlist: it offers every quality of the video.
+  bool allQualities;
 
   String get kind {
     final u = url.toLowerCase();
@@ -55,6 +59,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
   InAppWebViewController? _web;
   final TextEditingController _address = TextEditingController();
   final List<_Found> _found = [];
+
+  /// Quality playlists of caught main playlists (not shown on their own).
+  final Set<String> _levels = {};
   double _progress = 0;
   bool _loading = false;
   String _pageUrl = '';
@@ -73,17 +80,35 @@ class _BrowserScreenState extends State<BrowserScreen> {
     }
     final m = args.first as Map;
     final url = '${m['url'] ?? ''}';
-    if (url.isEmpty || _found.any((f) => f.url == url)) {
+    final levels = [for (final l in m['levels'] as List? ?? const []) '$l'];
+    if (url.isEmpty || _levels.contains(url)) {
+      return;
+    }
+    final known = _found.where((f) => f.url == url).firstOrNull;
+    if (known != null && levels.isEmpty) {
       return;
     }
     setState(() {
+      // A main playlist's quality playlists are already among its choices: hide them.
+      _levels.addAll(levels);
+      _found.removeWhere((f) => _levels.contains(f.url));
+      if (known != null) {
+        known.allQualities = true;
+        return;
+      }
       // In the order caught: a page's main playlist comes before its quality playlists.
-      _found.add(
-        _Found(url: url, type: '${m['type'] ?? ''}'.toLowerCase(), page: '${m['page'] ?? _pageUrl}', title: '${m['title'] ?? ''}'),
-      );
+      _found.add(_Found(
+        url: url,
+        type: '${m['type'] ?? ''}'.toLowerCase(),
+        page: '${m['page'] ?? _pageUrl}',
+        title: '${m['title'] ?? ''}',
+        allQualities: levels.isNotEmpty,
+      ));
       _pulse++;
     });
-    HapticFeedback.lightImpact();
+    if (known == null) {
+      HapticFeedback.lightImpact();
+    }
   }
 
   /// A pop-up the page opened with a script: same-site and tapped loads here.
@@ -98,7 +123,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
     if (target == null || !(target.isScheme('http') || target.isScheme('https')) || target.host.isEmpty) {
       return;
     }
-    if (_site(target.host) == _site(Uri.tryParse(_pageUrl)?.host ?? '')) {
+    if (siteOf(target.host) == siteOf(Uri.tryParse(_pageUrl)?.host ?? '')) {
       _web?.loadUrl(urlRequest: URLRequest(url: WebUri(target.toString())));
     }
   }
@@ -175,13 +200,6 @@ class _BrowserScreenState extends State<BrowserScreen> {
         },
       ),
     ));
-  }
-
-  /// The site a host belongs to, near enough: its last two labels
-  /// ("player.example.com" → "example.com").
-  static String _site(String host) {
-    final labels = host.toLowerCase().split('.');
-    return labels.length <= 2 ? host.toLowerCase() : labels.sublist(labels.length - 2).join('.');
   }
 
   @override
@@ -281,6 +299,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
                       onLoadStart: (controller, url) => setState(() {
                         _loading = true;
                         _found.clear();
+                        _levels.clear();
                         _pageUrl = url?.toString() ?? _pageUrl;
                         _address.text = _pageUrl;
                       }),
@@ -393,7 +412,7 @@ class _FoundPage extends StatelessWidget {
                             children: [
                               Text(f.kind, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
                               Text(
-                                Uri.tryParse(f.url)?.host ?? f.url,
+                                [if (f.allQualities) 'All qualities', Uri.tryParse(f.url)?.host ?? f.url].join(' · '),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),

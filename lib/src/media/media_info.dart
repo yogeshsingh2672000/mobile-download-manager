@@ -13,6 +13,7 @@ class MediaInfo {
     this.site,
     this.isLive = false,
     this.headers = const {},
+    this.login = false,
   });
 
   /// Parses `yt-dlp --dump-single-json` output.
@@ -47,9 +48,14 @@ class MediaInfo {
   final List<MediaFormat> formats;
 
   /// The same video under a better title.
-  MediaInfo withTitle(String newTitle) => MediaInfo(
+  MediaInfo withTitle(String newTitle) => _copy(title: newTitle);
+
+  /// The same video, found with the site's login from MDM's browser.
+  MediaInfo withLogin() => _copy(login: true);
+
+  MediaInfo _copy({String? title, bool? login}) => MediaInfo(
         id: id,
-        title: newTitle,
+        title: title ?? this.title,
         pageUrl: pageUrl,
         formats: formats,
         thumbnail: thumbnail,
@@ -58,6 +64,7 @@ class MediaInfo {
         site: site,
         isLive: isLive,
         headers: headers,
+        login: login ?? this.login,
       );
   final String? thumbnail;
 
@@ -67,6 +74,9 @@ class MediaInfo {
   final String? site;
   final bool isLive;
   final Map<String, String> headers;
+
+  /// Found with the site's login: downloading needs it too.
+  final bool login;
 }
 
 /// One stream yt-dlp can get: video, audio, or both.
@@ -89,7 +99,15 @@ class MediaFormat {
   });
 
   factory MediaFormat.fromJson(Map<String, dynamic> f, Map<String, String> fallbackHeaders) {
-    final headers = _headers(f['http_headers']);
+    var headers = _headers(f['http_headers']);
+    if (headers.isEmpty) {
+      headers = fallbackHeaders;
+    }
+    // Cookies the site set while yt-dlp looked (some video servers check them).
+    final cookie = _cookieHeader(f['cookies']);
+    if (cookie != null) {
+      headers = {...headers, 'Cookie': cookie};
+    }
     return MediaFormat(
       formatId: '${f['format_id'] ?? '0'}',
       ext: (f['ext'] as String? ?? 'mp4').toLowerCase(),
@@ -104,7 +122,7 @@ class MediaFormat {
       audioBitrate: (f['abr'] as num?)?.toDouble(),
       fileSize: ((f['filesize'] ?? f['filesize_approx']) as num?)?.toInt(),
       note: f['format_note'] as String?,
-      headers: headers.isEmpty ? fallbackHeaders : headers,
+      headers: headers,
     );
   }
 
@@ -163,6 +181,20 @@ String? _thumbnail(Map<String, dynamic> j) {
     return 'https://i.ytimg.com/vi/$id/hqdefault.jpg';
   }
   return j['thumbnail'] as String?;
+}
+
+/// yt-dlp lists a format's cookies Set-Cookie style ("a=1; Domain=.x.com;
+/// Path=/; b=2; …"); a request wants only the name=value pairs.
+String? _cookieHeader(Object? value) {
+  if (value is! String || value.isEmpty) {
+    return null;
+  }
+  const attributes = {'domain', 'path', 'expires', 'max-age', 'secure', 'httponly', 'samesite', 'version', 'comment'};
+  final pairs = [
+    for (final part in value.split(';'))
+      if (part.contains('=') && !attributes.contains(part.split('=').first.trim().toLowerCase())) part.trim(),
+  ];
+  return pairs.isEmpty ? null : pairs.join('; ');
 }
 
 Map<String, String> _headers(Object? value) {

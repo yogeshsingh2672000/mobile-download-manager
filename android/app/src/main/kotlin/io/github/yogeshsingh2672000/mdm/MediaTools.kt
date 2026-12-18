@@ -50,8 +50,10 @@ class MediaTools(
         }
     }
 
-    private fun YoutubeDLRequest.withHeaders(headers: Map<String, String>): YoutubeDLRequest {
+    private fun YoutubeDLRequest.withHeaders(headers: Map<String, String>, cookies: String?): YoutubeDLRequest {
         for ((name, value) in headers) addOption("--add-header", "$name:$value")
+        // The site's login from MDM's browser, for sites that want one.
+        if (cookies != null) addOption("--cookies", cookies)
         // youtubedl-android turns yt-dlp's cache off by default. With it on, the
         // JavaScript challenge YouTube sets is solved once per player version
         // instead of for every video, which makes later links much faster.
@@ -60,11 +62,11 @@ class MediaTools(
     }
 
     /** Everything yt-dlp knows about [url], as its JSON text. */
-    fun extract(url: String, headers: Map<String, String>): String {
+    fun extract(url: String, headers: Map<String, String>, cookies: String?): String {
         val request = YoutubeDLRequest(url)
             .addOption("--dump-single-json")
             .addOption("--no-playlist")
-            .withHeaders(headers)
+            .withHeaders(headers, cookies)
         return ytdlpFile.read { YoutubeDL.getInstance().execute(request, null, null).out }
     }
 
@@ -78,6 +80,7 @@ class MediaTools(
         format: String,
         output: String,
         headers: Map<String, String>,
+        cookies: String?,
         mergeFormat: String?,
     ): String {
         val request = YoutubeDLRequest(url)
@@ -87,7 +90,14 @@ class MediaTools(
             .addOption("--continue")
             .addOption("--newline")
             .addOption("--concurrent-fragments", 8)
-            .withHeaders(headers)
+            // Servers answer "slow down" (429/503) to busy downloads: wait longer
+            // each time instead of retrying at once, and stop rather than leave a
+            // gap in the video (MDM resumes the download).
+            .addOption("--fragment-retries", 15)
+            .addOption("--retry-sleep", "fragment:exp=1:30")
+            .addOption("--retry-sleep", "http:exp=1:30")
+            .addOption("--abort-on-unavailable-fragments")
+            .withHeaders(headers, cookies)
         if (mergeFormat != null) request.addOption("--merge-output-format", mergeFormat)
         ytdlpFile.read {
             YoutubeDL.getInstance().execute(request, id, false) { percent, eta, line ->

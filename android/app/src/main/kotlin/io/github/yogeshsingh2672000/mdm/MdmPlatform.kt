@@ -159,7 +159,11 @@ class MdmPlatform private constructor(
                 result.success(null)
             }
             "extract" -> mediaCall(result) {
-                media.extract(call.argument<String>("url") ?: "", call.argument<Map<String, String>>("headers") ?: emptyMap())
+                media.extract(
+                    call.argument<String>("url") ?: "",
+                    call.argument<Map<String, String>>("headers") ?: emptyMap(),
+                    call.argument<String>("cookies"),
+                )
             }
             "ytdlpDownload" -> mediaCall(result) {
                 media.download(
@@ -168,6 +172,7 @@ class MdmPlatform private constructor(
                     format = call.argument<String>("format") ?: "best",
                     output = call.argument<String>("output") ?: "",
                     headers = call.argument<Map<String, String>>("headers") ?: emptyMap(),
+                    cookies = call.argument<String>("cookies"),
                     mergeFormat = call.argument<String>("merge"),
                 )
             }

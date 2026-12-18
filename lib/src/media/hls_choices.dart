@@ -19,9 +19,19 @@ Future<(MediaInfo, List<QualityChoice>)> inspectHls(
     final choices = <QualityChoice>[];
     double? duration;
     if (playlist is HlsMaster) {
+      // Best first; of versions with the same height, the one that plays
+      // everywhere (H.264 video, AAC sound) wins over HEVC or Dolby sound.
+      int plays(HlsVariant v) {
+        final c = (v.codecs ?? '').toLowerCase();
+        return (c.isEmpty || c.contains('avc1') ? 2 : 0) + (c.isEmpty || c.contains('mp4a') ? 1 : 0);
+      }
       final variants = [...playlist.variants]..sort((a, b) {
           final byHeight = (b.height ?? 0).compareTo(a.height ?? 0);
-          return byHeight != 0 ? byHeight : b.bandwidth.compareTo(a.bandwidth);
+          if (byHeight != 0) {
+            return byHeight;
+          }
+          final byPlays = plays(b).compareTo(plays(a));
+          return byPlays != 0 ? byPlays : b.bandwidth.compareTo(a.bandwidth);
         });
       if (variants.isEmpty) {
         throw const EngineError(EngineErrorKind.media, 'The stream lists no qualities.');
@@ -47,7 +57,8 @@ Future<(MediaInfo, List<QualityChoice>)> inspectHls(
           continue;
         }
         final audio = playlist.audioFor(v);
-        final bits = v.bandwidth + (audio == null ? 0 : 128000);
+        // A quality's bitrate already counts its sound, also a separate track (HLS spec).
+        final bits = v.averageBandwidth ?? v.bandwidth;
         choices.add(QualityChoice(
           label: label,
           container: 'mp4',

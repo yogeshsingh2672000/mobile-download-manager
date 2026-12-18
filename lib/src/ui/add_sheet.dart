@@ -64,6 +64,9 @@ class _AddSheetState extends State<_AddSheet> {
   bool _checking = true;
   bool _starting = false;
   String? _error;
+
+  /// Set when the site wants a login: the browser button offers it.
+  String? _loginSite;
   FileInfo? _file;
   MediaInfo? _media;
   List<QualityChoice> _choices = const [];
@@ -84,6 +87,7 @@ class _AddSheetState extends State<_AddSheet> {
     setState(() {
       _checking = true;
       _error = null;
+      _loginSite = null;
       _checkingText = 'Checking the link…';
     });
     final path = Uri.tryParse(widget.url)?.path.toLowerCase() ?? '';
@@ -120,18 +124,32 @@ class _AddSheetState extends State<_AddSheet> {
     await _findMedia();
   }
 
+  /// A name for a stream link without a page title. Playlists are mostly
+  /// called master/index/playlist, so the folder above names the video better.
+  static String _streamName(String url) {
+    final uri = Uri.tryParse(url);
+    final parts = [
+      for (final s in uri?.pathSegments ?? const <String>[])
+        if (s.isNotEmpty) s.replaceFirst(RegExp(r'\.[^.]+$'), ''),
+    ];
+    const generic = {'master', 'index', 'playlist', 'prog_index', 'manifest', 'chunklist', 'stream', 'video', 'hls', 'main'};
+    while (parts.length > 1 && generic.contains(parts.last.toLowerCase())) {
+      parts.removeLast();
+    }
+    return parts.lastOrNull ?? uri?.host ?? 'video';
+  }
+
   /// A stream caught in the browser (or an .m3u8 link): MDM reads its
   /// qualities itself; anything that isn't plain HLS goes to yt-dlp.
   Future<void> _findStream() async {
     final manager = ManagerScope.read(context);
     setState(() => _checkingText = 'Reading the stream…');
     final pageTitle = widget.from?.pageTitle?.trim() ?? '';
-    final name = Uri.tryParse(widget.url)?.pathSegments.where((s) => s.isNotEmpty).lastOrNull ?? 'video';
     try {
       final found = await manager.findStream(
         widget.url,
         widget.from?.headers ?? const {},
-        pageTitle.isNotEmpty ? pageTitle : name.replaceFirst(RegExp(r'\.[^.]+$'), ''),
+        pageTitle.isNotEmpty ? pageTitle : _streamName(widget.url),
       );
       if (!mounted) {
         return;
@@ -190,6 +208,7 @@ class _AddSheetState extends State<_AddSheet> {
       if (mounted) {
         setState(() {
           _error = e.message;
+          _loginSite = e is LoginNeededError ? e.site : null;
           _checking = false;
         });
       }
@@ -276,6 +295,7 @@ class _AddSheetState extends State<_AddSheet> {
                   message: _error!,
                   onRetry: _check,
                   onBrowser: widget.from == null ? _openInBrowser : null,
+                  loginSite: _loginSite,
                 )
               else if (_file != null)
                 ..._fileDetails(theme, _file!)
@@ -516,10 +536,13 @@ class _Checking extends StatelessWidget {
 }
 
 class _Problem extends StatelessWidget {
-  const _Problem({required this.message, required this.onRetry, this.onBrowser});
+  const _Problem({required this.message, required this.onRetry, this.onBrowser, this.loginSite});
 
   final String message;
   final VoidCallback onRetry;
+
+  /// The site wants a login: the browser button opens it for that.
+  final String? loginSite;
 
   /// Opens the page in MDM's browser, where the video can be caught while it plays.
   final VoidCallback? onBrowser;
@@ -547,8 +570,8 @@ class _Problem extends StatelessWidget {
               Expanded(
                 child: FilledButton.icon(
                   onPressed: onBrowser,
-                  icon: const Icon(Icons.travel_explore_rounded),
-                  label: const Text('Open in browser'),
+                  icon: Icon(loginSite == null ? Icons.travel_explore_rounded : Icons.login_rounded),
+                  label: Text(loginSite == null ? 'Open in browser' : 'Log in'),
                 ),
               ),
             ],
@@ -557,7 +580,9 @@ class _Problem extends StatelessWidget {
         if (onBrowser != null) ...[
           const SizedBox(height: 8),
           Text(
-            'In the browser, play the video and MDM catches it.',
+            loginSite == null
+                ? 'In the browser, play the video and MDM catches it.'
+                : 'Opens the video\'s page in MDM\'s browser. Log in, then tap Find video.',
             textAlign: TextAlign.center,
             style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
           ),

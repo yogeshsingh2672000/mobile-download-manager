@@ -18,16 +18,35 @@ const String snifferJs = r'''
   var MEDIA = /\.(m3u8|mpd|mp4|m4v|webm|mov|mkv|flv|3gp|mp3|m4a|aac|ogg|opus|wav|flac)(\?|#|$)/i;
   var PIECE = /\.(ts|m4s|m4f|cmfv|cmfa|key)(\?|#|$)|[\/_-](seg|segment|frag|fragment|chunk)[-_]?\d/i;
 
-  function report(url, type) {
+  // levels: the quality playlists a main HLS playlist lists (MDM hides those).
+  function report(url, type, levels) {
     try {
       if (!url) return;
       url = new URL(String(url), location.href).href;
-      if (!/^https?:/i.test(url) || seen[url]) return;
-      seen[url] = true;
+      if (!/^https?:/i.test(url)) return;
+      var more = levels && levels.length > 0;
+      if (seen[url] && !(more && seen[url] === 1)) return;
+      seen[url] = more ? 2 : 1;
       window.flutter_inappwebview.callHandler('mdmMedia', {
-        url: url, type: type || '', page: location.href, title: document.title || ''
+        url: url, type: type || '', page: location.href, title: document.title || '',
+        levels: levels || []
       });
     } catch (e) {}
+  }
+
+  function levelsOf(text, base) {
+    var out = [];
+    try {
+      if (text.indexOf('#EXT-X-STREAM-INF') < 0) return out;
+      var lines = text.split(/\r?\n/);
+      for (var i = 0; i < lines.length; i++) {
+        var line = lines[i].trim();
+        var uri = /^#EXT-X-(MEDIA|I-FRAME-STREAM-INF):.*URI="([^"]+)"/.exec(line);
+        if (uri) out.push(new URL(uri[2], base).href);
+        else if (line && line.charAt(0) !== '#') out.push(new URL(line, base).href);
+      }
+    } catch (e) {}
+    return out;
   }
 
   function consider(url, type) {
@@ -59,7 +78,7 @@ const String snifferJs = r'''
             if (/text|json|octet-stream|mpegurl|xml/i.test(type) || !type) {
               response.clone().text().then(function (t) {
                 var kind = looksLikePlaylist(t);
-                if (kind) report(response.url, kind);
+                if (kind) report(response.url, kind, levelsOf(t, response.url));
               }, function () {});
             }
           } catch (e) {}
@@ -89,7 +108,8 @@ const String snifferJs = r'''
         try {
           if (xhr.responseType === '' || xhr.responseType === 'text') {
             var kind = looksLikePlaylist(xhr.responseText);
-            if (kind) report(xhr.responseURL || xhr.__mdmUrl, kind);
+            var at = xhr.responseURL || xhr.__mdmUrl;
+            if (kind) report(at, kind, levelsOf(xhr.responseText, new URL(String(at), location.href).href));
           }
         } catch (e) {}
       });

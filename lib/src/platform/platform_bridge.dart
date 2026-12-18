@@ -52,8 +52,9 @@ class PlatformBridge {
   }
 
   /// Everything yt-dlp knows about a web page, as its JSON text.
-  Future<String> extract(String url, {Map<String, String> headers = const {}}) async =>
-      (await _invokeMedia<String>('extract', {'url': url, 'headers': headers})) ?? '';
+  /// [cookies]: a cookies.txt file with the site's login (see writeSiteCookies).
+  Future<String> extract(String url, {Map<String, String> headers = const {}, String? cookies}) async =>
+      (await _invokeMedia<String>('extract', {'url': url, 'headers': headers, 'cookies': cookies})) ?? '';
 
   /// Lets yt-dlp download [format] of [url] into [output] (for streams made of many pieces).
   Future<void> ytdlpDownload({
@@ -62,6 +63,7 @@ class PlatformBridge {
     required String format,
     required String output,
     Map<String, String> headers = const {},
+    String? cookies,
     String? merge,
   }) =>
       _invokeMedia<String>('ytdlpDownload', {
@@ -70,6 +72,7 @@ class PlatformBridge {
         'format': format,
         'output': output,
         'headers': headers,
+        'cookies': cookies,
         'merge': merge,
       });
 
@@ -210,6 +213,14 @@ class MediaToolError implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// The site only shows the video to logged-in users, and MDM's browser isn't
+/// logged in there (yet).
+class LoginNeededError extends MediaToolError {
+  const LoginNeededError(super.message, this.site);
+
+  final String site;
 }
 
 class YtdlpProgress {

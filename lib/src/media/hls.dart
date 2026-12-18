@@ -15,12 +15,21 @@ import 'repair.dart';
 
 /// One quality of a stream (a line of a master playlist).
 class HlsVariant {
-  const HlsVariant({required this.uri, required this.bandwidth, this.width, this.height, this.codecs, this.audioGroup});
+  const HlsVariant({
+    required this.uri,
+    required this.bandwidth,
+    this.averageBandwidth,
+    this.width,
+    this.height,
+    this.codecs,
+    this.audioGroup,
+  });
 
   final Uri uri;
 
-  /// Bits per second.
+  /// Bits per second: the peak, and the average when the playlist gives it.
   final int bandwidth;
+  final int? averageBandwidth;
   final int? width;
   final int? height;
   final String? codecs;
@@ -153,6 +162,7 @@ HlsMaster _parseMaster(List<String> lines, Uri base) {
       variants.add(HlsVariant(
         uri: base.resolve(lines[j]),
         bandwidth: int.tryParse(a['BANDWIDTH'] ?? '') ?? 0,
+        averageBandwidth: int.tryParse(a['AVERAGE-BANDWIDTH'] ?? ''),
         width: res.length == 2 ? int.tryParse(res[0]) : null,
         height: res.length == 2 ? int.tryParse(res[1]) : null,
         codecs: a['CODECS'],

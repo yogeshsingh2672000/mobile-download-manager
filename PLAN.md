@@ -69,6 +69,13 @@ Tested on an Android 16 emulator on the PC, unless marked otherwise.
   - Free streaming sites: MDM now downloads caught HLS streams itself (port of CDM's HLS code and repair.rs). Tested on a local test site that copies their tricks: the player inside another site's iframe, a playlist disguised as .txt, a Referer lock, every piece dressed as a PNG and XOR-scrambled. Result: a correct 10 min 34 s MP4 with picture and sound; AES-128 streams are covered by a test. Killing the app halfway resumes where it stopped.
   - Browser pop-up ads: pop-ups to other sites are dropped; same-site ones (next episode) open in place.
   - The emulator crashes when a web page plays video (emulated graphics); real phones don't, so the test page loads the stream without playing it.
+- **More Android fixes, 18 Dec evening** (tested the same way):
+  - Sites that need a login (Vimeo, Reddit, often Instagram): MDM sees yt-dlp's "log in" answer and retries with your login from MDM's browser. If you aren't logged in there, it says so and offers a Log in button. Tested with a local members-only site end to end. YouTube never gets your login.
+  - Dailymotion: a 46-minute video downloaded complete. yt-dlp now waits longer between retries when a server says "busy", and MDM resumes yt-dlp up to 3 times. yt-dlp's temporary pieces stay in MDM's own folder; only the finished file goes to Download/MDM.
+  - Streams with separate sound (Apple's sample stream, byte-range pieces): correct 10-minute MP4. MDM prefers versions with AAC sound and H.264 video, which play everywhere; size estimates use the average bitrate.
+  - Instagram reels come out as normal MP4s, so galleries show the right length.
+  - The browser's caught list shows a stream once, as "All qualities", and pasted stream links are named after their folder, not "master".
+  - Checked but not fixable in MDM: TikTok is blocked in India, and some of yt-dlp's own test links for X and Facebook are dead.
 - **Changes from the original plan:**
   - State uses Flutter's own ChangeNotifier, not Riverpod.
   - Data is stored as one JSON file, not Drift.

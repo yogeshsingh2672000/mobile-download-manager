@@ -12,6 +12,7 @@ class MediaJob {
     this.thumbnail,
     this.toMp3 = false,
     this.viaHls = false,
+    this.login = false,
     this.headers = const {},
   });
 
@@ -24,6 +25,7 @@ class MediaJob {
         thumbnail: j['thumbnail'] as String?,
         toMp3: j['toMp3'] as bool? ?? false,
         viaHls: j['viaHls'] as bool? ?? false,
+        login: j['login'] as bool? ?? false,
         headers: (j['headers'] as Map<String, dynamic>? ?? const {}).cast<String, String>(),
         parts: [for (final p in j['parts'] as List<dynamic>? ?? const []) MediaPart.fromJson(p as Map<String, dynamic>)],
       );
@@ -44,6 +46,9 @@ class MediaJob {
 
   /// True when MDM's own HLS downloader fetches it (streams caught in the browser).
   final bool viaHls;
+
+  /// The site wants its login from MDM's browser (see writeSiteCookies).
+  final bool login;
   final Map<String, String> headers;
 
   /// Streams MDM's engine downloads one after the other (video, then sound).
@@ -58,6 +63,7 @@ class MediaJob {
         'formatSelector': formatSelector,
         'viaYtdlp': viaYtdlp,
         'viaHls': viaHls,
+        'login': login,
         'headers': headers,
         'parts': [for (final p in parts) p.toJson()],
       };

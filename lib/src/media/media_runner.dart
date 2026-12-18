@@ -25,9 +25,13 @@ class MediaRunner {
     required this.onCheckpoint,
     required this.log,
     required this.findMedia,
+    required this.siteCookies,
   });
 
   final DownloadItem item;
+
+  /// The site's login from MDM's browser as a cookies.txt file (deleted after use).
+  final Future<String?> Function(String url) siteCookies;
   final DownloadEngine engine;
   final PlatformBridge platform;
   final String partsDir;
@@ -115,11 +119,49 @@ class MediaRunner {
 
   // ───────────────────────────── yt-dlp downloads ─────────────────────────────
 
+  /// yt-dlp works in MDM's own folder (its hundreds of temporary pieces would
+  /// keep the phone's media scanner busy in Download/MDM); the finished file
+  /// is moved there at the end.
   Future<String> _runYtdlp() async {
+    final target = joinPath(partsDir, '${item.id}.ytdlp.${job.toMp3 ? 'audio' : job.container}');
+    for (var attempt = 1;; attempt++) {
+      try {
+        await _ytdlpOnce(target);
+        break;
+      } on MediaToolError catch (e) {
+        // yt-dlp gave up on a passing problem (server busy, connection lost):
+        // it picks up where it stopped, so try again after a pause.
+        if (_stopRequested || attempt >= 4 || !_passing(e.message)) {
+          rethrow;
+        }
+        final wait = Duration(seconds: 10 * attempt);
+        log('yt-dlp stopped (${e.message.split('\n').first.trim()}). Resuming in ${wait.inSeconds} s.');
+        item.stage = 'Server busy, resuming…';
+        onChange();
+        await Future<void>.delayed(wait);
+        item.stage = null;
+        if (_stopRequested) {
+          throw _Stop();
+        }
+      }
+    }
+    if (_stopRequested) {
+      throw _Stop();
+    }
     await Directory(item.dir).create(recursive: true);
     final out = _finalPath();
-    final target = job.toMp3 ? joinPath(partsDir, '${item.id}.audio') : out;
+    if (job.toMp3) {
+      await _finishing('Converting to MP3…', () => platform.toMp3(target, out));
+      await _delete(target);
+    } else {
+      await _finishing('Finishing…', () => _move(target, out));
+    }
+    return out;
+  }
+
+  Future<void> _ytdlpOnce(String target) async {
     final sub = platform.ytdlpProgress.where((p) => p.id == item.id).listen(_onYtdlpProgress);
+    final cookies = job.login ? await siteCookies(job.pageUrl) : null;
     try {
       await platform.ytdlpDownload(
         id: item.id,
@@ -127,19 +169,25 @@ class MediaRunner {
         format: job.formatSelector,
         output: target,
         headers: job.headers,
+        cookies: cookies,
         merge: job.formatSelector.contains('+') ? job.container : null,
       );
     } finally {
       await sub.cancel();
+      if (cookies != null) {
+        await _delete(cookies);
+      }
     }
-    if (_stopRequested) {
-      throw _Stop();
-    }
-    if (job.toMp3) {
-      await _finishing('Converting to MP3…', () => platform.toMp3(target, out));
-      await _delete(target);
-    }
-    return out;
+  }
+
+  static bool _passing(String message) {
+    final m = message.toLowerCase();
+    return RegExp(r'http error (5\d\d|429)').hasMatch(m) ||
+        m.contains('timed out') ||
+        m.contains('connection') ||
+        m.contains('giving up after') ||
+        m.contains('unavailable fragment') ||
+        m.contains('errno 2');
   }
 
   static final _sizePattern = RegExp(r'of\s+~?\s*([\d.]+)\s*([KMGT]?i?B)', caseSensitive: false);
@@ -279,6 +327,16 @@ class MediaRunner {
     } else if (job.parts.single.ext == 'm4a' || job.container == 'm4a') {
       // Sound-only streams are often stored in pieces; tidy them into a normal M4A.
       await _finishing('Finishing…', () => platform.tidyAudio(paths[0], out));
+    } else if (await _fragmented(paths[0])) {
+      // Streaming-style MP4 (Instagram, DASH): its header says 0:00 in some
+      // galleries. Re-pack it as a normal MP4, no re-encoding.
+      try {
+        await _finishing('Finishing…', () => platform.remux(paths[0], out));
+      } on MediaToolError catch (e) {
+        log('Kept the file as it came (${e.message}).');
+        await _delete(out);
+        await _move(paths[0], out);
+      }
     } else {
       await _move(paths[0], out);
     }
@@ -286,6 +344,22 @@ class MediaRunner {
       await _delete(p);
     }
     return out;
+  }
+
+  /// An MP4 stored as fragments (its moov box holds an mvex box).
+  static Future<bool> _fragmented(String path) async {
+    try {
+      final file = await File(path).open();
+      try {
+        final head = await file.read(1 << 20);
+        final text = String.fromCharCodes(head);
+        return text.contains('ftyp') && text.contains('mvex');
+      } finally {
+        await file.close();
+      }
+    } on FileSystemException {
+      return false;
+    }
   }
 
   int get _doneBytes => job.parts.where((p) => p.done).fold(0, (sum, p) => sum + (p.size ?? 0));
@@ -448,6 +522,10 @@ String friendlyMediaError(String message) {
   }
   if (lower.contains('drm')) {
     return 'This video is protected (DRM), so it cannot be downloaded.';
+  }
+  // Sites that only answer real browsers (yt-dlp can't imitate one on a phone).
+  if (lower.contains('impersonat') || lower.contains('cloudflare') || lower.contains('captcha')) {
+    return 'This site blocks download apps. Open it in MDM\'s browser and play the video: MDM catches it.';
   }
   if (lower.contains('unable to download webpage') || lower.contains('network') || lower.contains('timed out')) {
     return 'Could not reach the website. Check the internet connection.';
