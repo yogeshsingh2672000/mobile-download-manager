@@ -1,0 +1,62 @@
+name: iPhone test lab
+
+# Claude's test runs for the iPhone version. Started by hand (gh workflow run),
+# never by a push: it takes a pushed commit, applies a set of uncommitted
+# changes to it, and runs one task of tool/lab/run.sh on a Mac with the iPhone
+# simulator. Nothing is committed; results are uploaded as the "lab" artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Pushed commit the changes apply to
+        required: true
+      patch:
+        description: The changes (git diff --binary, gzipped, base64); empty for none
+        required: false
+        default: ''
+      task:
+        description: Task for tool/lab/run.sh
+        required: true
+        default: smoke
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lab:
+    name: Lab (${{ inputs.task }})
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.base }}
+          persist-credentials: false
+      - name: Apply the changes
+        env:
+          PATCH: ${{ inputs.patch }}
+        run: |
+          if [ -n "$PATCH" ]; then
+            printf '%s' "$PATCH" | python3 -c "import base64, gzip, sys; sys.stdout.buffer.write(gzip.decompress(base64.b64decode(sys.stdin.read())))" > /tmp/lab.patch
+            git apply --whitespace=nowarn /tmp/lab.patch
+          fi
+          git status --short
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Run the task
+        env:
+          TASK: ${{ inputs.task }}
+        run: bash tool/lab/run.sh "$TASK"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lab
+          path: lab-out
+          retention-days: 7
+          if-no-files-found: ignore
