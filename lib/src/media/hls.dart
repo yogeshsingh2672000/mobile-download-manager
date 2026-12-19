@@ -4,9 +4,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:pointycastle/export.dart';
-
 import '../engine/errors.dart';
+import 'aes.dart';
 import 'repair.dart';
 
 // HLS streams, ported from CDM (crates/media/src/hls.rs, download.rs): reading
@@ -290,6 +289,9 @@ class HlsProgress {
   final int bytes;
 }
 
+/// Decrypts AES-128-CBC without removing padding; null when it can't.
+typedef AesDecryptor = Future<Uint8List?> Function(Uint8List data, Uint8List key, Uint8List iv);
+
 /// Downloads one media playlist's pieces into [outputPath], several at a time,
 /// writing them in order. Resumes after [doneSegments] pieces / [doneBytes] bytes.
 class HlsDownload {
@@ -300,7 +302,8 @@ class HlsDownload {
     required this.outputPath,
     this.doneSegments = 0,
     this.doneBytes = 0,
-    this.connections = 6,
+    this.connections = 8,
+    this.decryptor,
     this.onProgress,
     this.onLog,
   });
@@ -311,14 +314,24 @@ class HlsDownload {
   final String outputPath;
   int doneSegments;
   int doneBytes;
+
+  /// Pieces requested at the same time.
   final int connections;
+
+  /// The phone's own AES (much faster than Dart's); Dart decrypts when null.
+  final AesDecryptor? decryptor;
 
   /// Called after each piece is written (also the moment to save progress).
   final void Function(HlsProgress progress)? onProgress;
   final void Function(String message)? onLog;
 
   bool _stopped = false;
-  final Map<Uri, Uint8List> _keys = {};
+  final Map<Uri, Future<Uint8List>> _keys = {};
+  final Map<Uri, Aes128Cbc> _ciphers = {};
+  bool _nativeFailed = false;
+
+  /// Most bytes of finished pieces held in memory, waiting for their turn.
+  static const int _maxWaiting = 64 << 20;
   final RepairHint _hint = RepairHint();
 
   void stop() => _stopped = true;
@@ -353,37 +366,57 @@ class HlsDownload {
         await out.setPosition(doneBytes);
       }
 
-      // Fetch ahead with several connections; write strictly in order.
+      // [connections] requests at a time; finished pieces wait for their turn
+      // to be written in order, so one slow piece doesn't hold up the others
+      // (up to [ahead] pieces, and [_maxWaiting] bytes, past the one being written).
       final pending = <int, Future<Uint8List>>{};
+      final ahead = connections * 3;
       var next = doneSegments;
+      var inFlight = 0;
+      var waiting = 0;
+      var open = true;
       void fill() {
-        while (pending.length < connections && next < segments.length && !_stopped) {
+        while (open &&
+            !_stopped &&
+            inFlight < connections &&
+            next < segments.length &&
+            next - doneSegments < ahead &&
+            waiting < _maxWaiting) {
           final index = next++;
+          inFlight++;
+          final piece = _withRetries(() => _piece(segments[index]));
           // Held until its turn: an error now must not count as unhandled.
-          final piece = _withRetries(() => _piece(segments[index]))..ignore();
+          piece.ignore();
+          piece.then((data) => waiting += data.length).whenComplete(() {
+            inFlight--;
+            fill();
+          }).ignore();
           pending[index] = piece;
         }
       }
 
       fill();
-      while (doneSegments < segments.length) {
-        if (_stopped) {
-          for (final f in pending.values) {
-            f.ignore();
+      try {
+        while (doneSegments < segments.length) {
+          if (_stopped) {
+            return false;
           }
-          return false;
+          final data = await pending.remove(doneSegments)!;
+          waiting -= data.length;
+          final fixed = fixPiece(data, _hint);
+          if (fixed != null) {
+            repaired++;
+          }
+          final piece = fixed ?? data;
+          await out.writeFrom(piece);
+          doneBytes += piece.length;
+          doneSegments++;
+          fill();
+          onProgress?.call(HlsProgress(done: doneSegments, total: segments.length, bytes: doneBytes));
         }
-        final data = await pending.remove(doneSegments)!;
-        final fixed = fixPiece(data, _hint);
-        if (fixed != null) {
-          repaired++;
-        }
-        final piece = fixed ?? data;
-        await out.writeFrom(piece);
-        doneBytes += piece.length;
-        doneSegments++;
-        fill();
-        onProgress?.call(HlsProgress(done: doneSegments, total: segments.length, bytes: doneBytes));
+      } finally {
+        // Stopped or failed: start nothing new.
+        open = false;
       }
       if (repaired > 0) {
         onLog?.call('Repaired $repaired disguised or scrambled pieces.');
@@ -401,12 +434,42 @@ class HlsDownload {
     if (key == null) {
       return data;
     }
-    final keyBytes = _keys[key.uri] ??= await _get(client, key.uri, headers, null);
+    final keyBytes = await _key(key.uri);
     if (keyBytes.length != 16) {
       throw const EngineError(EngineErrorKind.media, 'The stream\'s key is not a valid AES-128 key.');
     }
+    if (data.length % 16 != 0) {
+      throw const EngineError(EngineErrorKind.media, 'An encrypted piece has a broken length.');
+    }
     final iv = key.iv ?? _sequenceIv(s.sequence);
-    return _decrypt(data, keyBytes, iv);
+    Uint8List? plain;
+    final native = decryptor;
+    if (native != null && !_nativeFailed) {
+      try {
+        plain = await native(data, keyBytes, iv);
+      } catch (_) {
+        // Decrypt in Dart instead (below).
+      }
+      if (plain == null) {
+        _nativeFailed = true;
+        onLog?.call('The phone could not decrypt the stream; MDM decrypts it itself (slower).');
+      }
+    }
+    plain ??= (_ciphers[key.uri] ??= Aes128Cbc(keyBytes)).decrypt(data, iv);
+    return _unpad(plain);
+  }
+
+  /// The stream's key, fetched once however many pieces ask at the same time.
+  Future<Uint8List> _key(Uri uri) {
+    final fetch = _keys[uri] ??= _get(client, uri, headers, null);
+    // A failed fetch is not remembered: the piece's retry asks again.
+    fetch.catchError((Object _) {
+      if (identical(_keys[uri], fetch)) {
+        _keys.remove(uri);
+      }
+      return Uint8List(0);
+    }).ignore();
+    return fetch;
   }
 
   static Uint8List _sequenceIv(int sequence) {
@@ -419,19 +482,11 @@ class HlsDownload {
     return iv;
   }
 
-  /// AES-128-CBC; PKCS#7 padding removed when it is valid (some packagers pad differently).
-  static Uint8List _decrypt(Uint8List data, Uint8List key, Uint8List iv) {
-    if (data.length % 16 != 0) {
-      throw const EngineError(EngineErrorKind.media, 'An encrypted piece has a broken length.');
-    }
-    final cipher = CBCBlockCipher(AESEngine())..init(false, ParametersWithIV(KeyParameter(key), iv));
-    final out = Uint8List(data.length);
-    for (var off = 0; off < data.length; off += 16) {
-      cipher.processBlock(data, off, out, off);
-    }
+  /// Removes PKCS#7 padding when it is valid (some packagers pad differently).
+  static Uint8List _unpad(Uint8List out) {
     if (out.isNotEmpty) {
       final pad = out.last;
-      if (pad >= 1 && pad <= 16 && out.sublist(out.length - pad).every((b) => b == pad)) {
+      if (pad >= 1 && pad <= 16 && out.length >= pad && out.sublist(out.length - pad).every((b) => b == pad)) {
         return Uint8List.sublistView(out, 0, out.length - pad);
       }
     }

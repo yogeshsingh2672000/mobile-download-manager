@@ -90,6 +90,10 @@ class _AddSheetState extends State<_AddSheet> {
       _loginSite = null;
       _checkingText = 'Checking the link…';
     });
+    await ManagerScope.read(context).whenReady;
+    if (!mounted) {
+      return;
+    }
     final path = Uri.tryParse(widget.url)?.path.toLowerCase() ?? '';
     if (widget.from?.isStream == true || path.endsWith('.m3u8')) {
       return _findStream();

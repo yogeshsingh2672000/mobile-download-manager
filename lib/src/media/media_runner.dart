@@ -228,7 +228,7 @@ class MediaRunner {
 
   // ───────────────────────────── MDM's HLS downloads ─────────────────────────────
 
-  /// A stream caught in the browser: MDM fetches the pieces itself (6 at a
+  /// A stream caught in the browser: MDM fetches the pieces itself (8 at a
   /// time, with the page's headers), decrypts and repairs them, then FFmpeg
   /// turns the result into an MP4.
   Future<String> _runHls() async {
@@ -254,6 +254,8 @@ class MediaRunner {
           outputPath: part.path!,
           doneSegments: part.segmentsDone,
           doneBytes: part.bytesDone,
+          connections: _maxConnections,
+          decryptor: platform.aesDecrypt,
           onLog: log,
           onProgress: (p) {
             part

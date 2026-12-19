@@ -12,13 +12,14 @@ dependencies:
     sdk: flutter
   flutter_inappwebview: 6.2.0-beta.3
   material_ui: ^1.14.0
-  pointycastle: ^4.0.0
   youtube_explode_dart: ^3.1.0
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^5.0.0
+  # Only the tests use it, to encrypt sample stream pieces.
+  pointycastle: ^4.0.0
 
 flutter:
   uses-material-design: true

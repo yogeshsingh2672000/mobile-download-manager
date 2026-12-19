@@ -19,6 +19,10 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.util.concurrent.Executors
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /** The native half of MDM's `mdm/platform` channel (see platform_bridge.dart). */
 class MdmPlatform private constructor(
@@ -179,6 +183,7 @@ class MdmPlatform private constructor(
                     mergeFormat = call.argument<String>("merge"),
                 )
             }
+            "aesDecrypt" -> aesDecrypt(call, result)
             "ytdlpCancel" -> result.success(media.cancel(call.argument<String>("id") ?: ""))
             "ffmpeg" -> mediaCall(result) { media.ffmpeg(call.argument<List<String>>("args") ?: emptyList()) }
             "ytdlpUpdate" -> mediaCall(result) { media.update() }
@@ -189,6 +194,36 @@ class MdmPlatform private constructor(
             else -> result.notImplemented()
         }
     }
+
+    /**
+     * AES-128-CBC for encrypted stream pieces. Android's crypto uses the
+     * processor's AES instructions: hundreds of MB/s, where Dart code manages
+     * a few dozen. Padding is left for the caller to check.
+     */
+    private fun aesDecrypt(call: MethodCall, result: MethodChannel.Result) {
+        val data = call.argument<ByteArray>("data")
+        val key = call.argument<ByteArray>("key")
+        val iv = call.argument<ByteArray>("iv")
+        if (data == null || key == null || iv == null) {
+            result.error("aes", "missing data, key or iv", null)
+            return
+        }
+        if (!aesUsed) {
+            aesUsed = true
+            Log.i("MDM", "Decrypting stream pieces with Android's AES")
+        }
+        crypto.execute {
+            val out = runCatching {
+                Cipher.getInstance("AES/CBC/NoPadding")
+                    .apply { init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv)) }
+                    .doFinal(data)
+            }
+            main.post { out.fold({ result.success(it) }, { result.error("aes", it.message, null) }) }
+        }
+    }
+
+    private val crypto = Executors.newFixedThreadPool(2)
+    private var aesUsed = false
 
     /** Download/MDM when MDM may write there, else a folder in MDM's own storage. */
     private fun downloadDir(): File {

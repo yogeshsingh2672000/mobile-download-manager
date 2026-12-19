@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mdm/src/media/aes.dart';
 import 'package:mdm/src/media/hls.dart';
 import 'package:mdm/src/media/hls_choices.dart';
 import 'package:mdm/src/media/repair.dart';
@@ -37,6 +38,19 @@ Uint8List aes(Uint8List plain, Uint8List key, Uint8List iv) {
 }
 
 void main() {
+  test('the fast AES-128-CBC decrypts like the reference library', () {
+    for (var seed = 0; seed < 20; seed++) {
+      final key = Uint8List.fromList([for (var i = 0; i < 16; i++) (seed * 37 + i * 11) & 0xFF]);
+      final iv = Uint8List.fromList([for (var i = 0; i < 16; i++) (seed * 5 + i * 3) & 0xFF]);
+      final plain = realTs(1 + seed * 3, seed);
+      final encrypted = aes(plain, key, iv);
+      final decrypted = Aes128Cbc(key).decrypt(encrypted, iv);
+      // The reference added PKCS#7 padding; the rest must match exactly.
+      expect(decrypted.sublist(0, plain.length), plain);
+      expect(decrypted.sublist(plain.length).every((b) => b == decrypted.length - plain.length), isTrue);
+    }
+  });
+
   test('pieces disguised as pictures and XOR-scrambled are repaired', () {
     final ts = realTs(60, 1);
     final key16 = [for (var i = 0; i < 16; i++) (i * 37 + 11) & 0xFF];

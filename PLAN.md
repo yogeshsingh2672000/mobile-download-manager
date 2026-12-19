@@ -80,6 +80,11 @@ Tested on an Android 16 emulator on the PC, unless marked otherwise.
   - Passed: first launch and notification permission; a 150 MB file over several connections (byte-exact); pause/resume; downloading with the app in the background; killed mid-download and continued; cleared from recent apps mid-download and finished; delete (finished and running); checksum, share, open; speed limit; a PDF link inside shared text (named from the server, filed under Documents); browser catching with pop-ups blocked; the stream downloader with un-scrambling; YouTube M4A and MP3.
   - Fixed: after Back, reopening could show a black screen on the ARM emulator, so Back now hides MDM instead of closing it. A stream FFmpeg can't convert is kept as .ts instead of being lost. Open falls back to "any video" when no app claims the exact type. MDM now has its own app icon (it was Flutter's logo).
   - Still only checkable on a real phone: real sites with a real account, and phone-specific behaviour (battery savers on some brands).
+- **Speed check, 19 Dec** (you found streams and YouTube slow on your phone):
+  - Streams caught in the browser: MDM decrypted them in Dart at about 6 MB/s on the PC (2 to 3 on a phone), on the screen's thread, and waited for each slow piece before asking for more. Now Android's own AES does the decryption (the processor's AES instructions), a faster Dart version is the backup, 8 pieces are fetched at a time (the connections setting), and a slow piece no longer holds up the others (up to 64 MB of pieces wait in memory). On a test stream like a slow site: 2.6 MB/s before, 6.7 MB/s after, byte-identical; stop and resume still exact.
+  - YouTube: the phone's yt-dlp solves YouTube's speed challenge (no throttled links) and MDM downloads with 8 connections in 10 MB requests, which is right. The slow part is the lookup before the quality menu (yt-dlp's JavaScript engine on the phone). YouTube also limits speed per internet address: after a day of tests, this PC got about 2 MB/s in total however many connections.
+  - Fixed: a link shared while MDM was closed could stay on "Checking the link…" forever (the add sheet started before MDM had loaded).
+  - Found: youtube_explode_dart 3.1.0 (the newest) can't read YouTube's streams right now with any client. Android doesn't need it (yt-dlp works), but the iPhone relies on it: check again before the iPhone phase.
 - **Changes from the original plan:**
   - State uses Flutter's own ChangeNotifier, not Riverpod.
   - Data is stored as one JSON file, not Drift.
@@ -100,6 +105,6 @@ Tested on an Android 16 emulator on the PC, unless marked otherwise.
    - set-up note: the PC's IPv6 route to GitHub's download server is broken, so local Java builds use `-Djava.net.preferIPv4Stack=true`
 
 ## Risks
-- yt-dlp on iPhone is the biggest unknown, so phase 5 starts with a test version and the fallback is youtube_explode_dart.
+- yt-dlp on iPhone is the biggest unknown, so phase 5 starts with a test version and the fallback is youtube_explode_dart (broken by YouTube on 19 Dec; check for an update first).
 - YouTube changes often. yt-dlp updates itself, and failed downloads ask yt-dlp for fresh addresses.
 - Heavy blur can make scrolling stutter on older phones, so we test the glass effects early on your real devices.

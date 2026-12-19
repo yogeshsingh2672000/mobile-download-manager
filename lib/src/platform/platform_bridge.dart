@@ -166,6 +166,16 @@ class PlatformBridge {
   Future<String> appDataDir() async =>
       await _invoke<String>('appDataDir') ?? '$_fallback${Platform.pathSeparator}mdm_data';
 
+  /// AES-128-CBC decryption (no padding removed) by Android's own crypto,
+  /// which uses the processor's AES instructions. Null where there is none
+  /// (iPhone for now, tests): MDM then decrypts in Dart.
+  Future<Uint8List?> aesDecrypt(Uint8List data, Uint8List key, Uint8List iv) async {
+    if (!Platform.isAndroid) {
+      return null;
+    }
+    return _invoke<Uint8List>('aesDecrypt', {'data': data, 'key': key, 'iv': iv});
+  }
+
   /// Free bytes in [path], if the platform can tell.
   Future<int?> freeSpace(String path) => _invoke<int>('freeSpace', {'path': path});
 

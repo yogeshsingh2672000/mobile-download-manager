@@ -35,6 +35,11 @@ class DownloadManager extends ChangeNotifier {
   final List<DownloadItem> items = [];
   Settings settings = Settings();
   bool ready = false;
+  final Completer<void> _ready = Completer<void>();
+
+  /// Completes once [init] is done. A link shared to MDM while it was closed
+  /// opens the add sheet before that.
+  Future<void> get whenReady => _ready.future;
 
   final Map<String, DownloadTask> _tasks = {};
   final Map<String, MediaRunner> _media = {};
@@ -76,6 +81,7 @@ class DownloadManager extends ChangeNotifier {
       }
     }
     ready = true;
+    _ready.complete();
     notifyListeners();
     _pump();
     _updateYtdlpWeekly();

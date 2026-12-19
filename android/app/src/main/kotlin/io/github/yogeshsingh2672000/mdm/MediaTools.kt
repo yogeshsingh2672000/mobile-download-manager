@@ -1,6 +1,7 @@
 package io.github.yogeshsingh2672000.mdm
 
 import android.content.Context
+import android.util.Log
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -67,7 +68,11 @@ class MediaTools(
             .addOption("--dump-single-json")
             .addOption("--no-playlist")
             .withHeaders(headers, cookies)
-        return ytdlpFile.read { YoutubeDL.getInstance().execute(request, null, null).out }
+        val response = ytdlpFile.read { YoutubeDL.getInstance().execute(request, null, null) }
+        // yt-dlp's warnings (a failed YouTube challenge means slowed-down links), for adb logcat.
+        Log.i("MDM", "yt-dlp looked up the link in ${response.elapsedTime} ms")
+        if (response.err.isNotBlank()) Log.w("MDM", "yt-dlp: ${response.err.takeLast(3000)}")
+        return response.out
     }
 
     /**
