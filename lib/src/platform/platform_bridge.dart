@@ -187,6 +187,13 @@ class PlatformBridge {
   /// No more active downloads: stop the background service.
   Future<void> hideActive() => _invoke<void>('serviceStop');
 
+  /// Android: sends MDM to the background without closing its screen.
+  Future<void> moveToBack() async {
+    if (Platform.isAndroid) {
+      await _invoke<bool>('moveToBack');
+    }
+  }
+
   /// A "download finished" or "download failed" notification.
   Future<void> notify({required int id, required String title, required String text}) =>
       _invoke<void>('notify', {'id': id, 'title': title, 'text': text});

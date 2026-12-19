@@ -76,6 +76,10 @@ Tested on an Android 16 emulator on the PC, unless marked otherwise.
   - Instagram reels come out as normal MP4s, so galleries show the right length.
   - The browser's caught list shows a stream once, as "All qualities", and pasted stream links are named after their folder, not "master".
   - Checked but not fixable in MDM: TikTok is blocked in India, and some of yt-dlp's own test links for X and Facebook are dead.
+- **Full check of the phone build, 19 Dec** (GitHub build 5, ARM, on the emulator's ARM translator; yt-dlp/FFmpeg can't run there, so those parts were re-checked on the x86 build):
+  - Passed: first launch and notification permission; a 150 MB file over several connections (byte-exact); pause/resume; downloading with the app in the background; killed mid-download and continued; cleared from recent apps mid-download and finished; delete (finished and running); checksum, share, open; speed limit; a PDF link inside shared text (named from the server, filed under Documents); browser catching with pop-ups blocked; the stream downloader with un-scrambling; YouTube M4A and MP3.
+  - Fixed: after Back, reopening could show a black screen on the ARM emulator, so Back now hides MDM instead of closing it. A stream FFmpeg can't convert is kept as .ts instead of being lost. Open falls back to "any video" when no app claims the exact type. MDM now has its own app icon (it was Flutter's logo).
+  - Still only checkable on a real phone: real sites with a real account, and phone-specific behaviour (battery savers on some brands).
 - **Changes from the original plan:**
   - State uses Flutter's own ChangeNotifier, not Riverpod.
   - Data is stored as one JSON file, not Drift.

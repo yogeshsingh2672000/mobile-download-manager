@@ -298,12 +298,30 @@ class MediaRunner {
     if (paths.length >= 2) {
       await _finishing('Joining video and sound…', () => platform.joinVideoAudio(paths[0], paths[1], out));
     } else {
-      await _finishing('Finishing…', () => platform.remux(paths[0], out));
+      try {
+        await _finishing('Finishing…', () => platform.remux(paths[0], out));
+      } on MediaToolError catch (e) {
+        // FFmpeg couldn't rewrite it: keep the stream as it came rather than
+        // lose the download (.ts plays in VLC, MX Player and most players).
+        log('Could not turn the stream into an MP4 (${e.message}); kept it as .ts.');
+        await _delete(out);
+        final ts = _withExtension('ts');
+        await _move(paths[0], ts);
+        return ts;
+      }
     }
     for (final p in paths) {
       await _delete(p);
     }
     return out;
+  }
+
+  /// Renames the download (not yet saved) to another extension.
+  String _withExtension(String ext) {
+    final (stem, _) = splitExtension(item.fileName);
+    item.fileName = uniqueFileName(item.dir, '$stem.$ext');
+    onCheckpoint();
+    return joinPath(item.dir, item.fileName);
   }
 
   // ───────────────────────────── MDM-engine downloads ─────────────────────────────

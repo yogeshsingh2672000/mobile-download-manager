@@ -138,6 +138,9 @@ class MdmPlatform private constructor(
                 DownloadService.stop(app)
                 result.success(null)
             }
+            // Back on the main screen: keep MDM's screen and hide it, like apps
+            // opened from the icon do, instead of closing it.
+            "moveToBack" -> result.success(activity?.moveTaskToBack(true) ?: false)
             "notify" -> {
                 Notifications.done(
                     app,
@@ -246,16 +249,27 @@ class MdmPlatform private constructor(
     private fun uriFor(path: String): Uri =
         FileProvider.getUriForFile(app, "${app.packageName}.files", File(path))
 
-    private fun openFile(path: String, mime: String): Boolean = try {
-        val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uriFor(path), mime)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        app.startActivity(intent)
-        true
-    } catch (e: ActivityNotFoundException) {
-        false
-    } catch (e: IllegalArgumentException) {
-        false
+    /**
+     * Opens [path] in another app. When no app claims the exact type (.ts as
+     * video/mp2t, for one), asks again for the general kind (video/…), which
+     * more players accept.
+     */
+    private fun openFile(path: String, mime: String): Boolean {
+        val general = mime.substringBefore('/') + "/*"
+        for (type in listOf(mime, general).distinct()) {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uriFor(path), type)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                app.startActivity(intent)
+                return true
+            } catch (e: ActivityNotFoundException) {
+                // Try the general type next.
+            } catch (e: IllegalArgumentException) {
+                return false
+            }
+        }
+        return false
     }
 
     private fun shareFile(path: String, mime: String) {

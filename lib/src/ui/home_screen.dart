@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../data/categories.dart';
 import '../data/download_item.dart';
+import '../data/download_manager.dart';
 import '../util/format.dart';
 import 'add_sheet.dart';
 import 'browser_screen.dart';
@@ -141,6 +143,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final visible = _visible(manager.items);
     final running = manager.items.where((i) => i.status == DownloadStatus.running).toList();
     final speed = running.fold<double>(0, (sum, i) => sum + i.speed);
+    // Back on the main screen hides MDM instead of closing its screen, so
+    // coming back is instant and nothing has to be rebuilt.
+    return PopScope(
+      canPop: !Platform.isAndroid,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          manager.platform.moveToBack();
+        }
+      },
+      child: _scaffold(context, manager, visible, running, speed),
+    );
+  }
+
+  Widget _scaffold(
+    BuildContext context,
+    DownloadManager manager,
+    List<DownloadItem> visible,
+    List<DownloadItem> running,
+    double speed,
+  ) {
     return Scaffold(
       body: GlassBackground(
         child: SafeArea(
