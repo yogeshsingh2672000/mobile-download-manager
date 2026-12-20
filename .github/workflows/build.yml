@@ -79,7 +79,9 @@ jobs:
         with:
           channel: stable
           cache: true
-      - run: flutter build ios --release --no-codesign
+      - name: Pack Python (yt-dlp inside the iPhone app)
+        run: bash tool/ci/pack_python.sh
+      - run: source build/python/env.sh && flutter build ios --release --no-codesign
       - name: Package mdm.ipa
         run: |
           mkdir -p Payload

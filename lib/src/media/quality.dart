@@ -53,16 +53,26 @@ class QualityChoice {
 /// The quality menu for [info]: one entry per video resolution (best first),
 /// then sound-only entries.
 ///
-/// [appleOnly] (iPhone) keeps what AVFoundation can join and save: plain-file
-/// MP4/H.264/HEVC video and AAC sound, and no MP3 (there is no encoder).
+/// [appleOnly] (iPhone) keeps what the iPhone can join and save: H.264/HEVC
+/// video and AAC sound, and no MP3 (there is no encoder). There, HLS streams
+/// go to MDM's own stream downloader, so they get a [QualityChoice.hls].
 List<QualityChoice> qualityChoices(MediaInfo info, {bool appleOnly = false, bool mp3 = true}) {
   final duration = info.duration;
   final usable = appleOnly ? info.formats.where(_appleFriendly).toList() : info.formats;
+  // iPhone: video and sound both HLS → MDM's stream downloader (it repairs
+  // disguised pieces and is faster). Sites that need a login stay with
+  // yt-dlp, which sends the login cookies.
+  bool ownHls(MediaFormat v, MediaFormat? a) => appleOnly && !info.login && v.isHls && (a == null || a.isHls);
   final videos = usable.where((f) => f.hasVideo).toList();
   final audios = usable.where((f) => f.hasAudio && !f.hasVideo).toList();
 
-  MediaFormat? bestAudio({required bool forMp4}) {
-    final matching = audios.where((a) => forMp4 ? _isMp4Audio(a) : a.ext == 'webm').toList();
+  MediaFormat? bestAudio({required bool forMp4, bool hls = false}) {
+    var matching = audios.where((a) => forMp4 ? _isMp4Audio(a) : a.ext == 'webm').toList();
+    if (hls) {
+      // HLS video plays with HLS sound when the site has it.
+      final sameKind = matching.where((a) => a.isHls).toList();
+      matching = sameKind.isNotEmpty ? sameKind : matching;
+    }
     final pool = matching.isNotEmpty ? matching : audios;
     if (pool.isEmpty) {
       return null;
@@ -90,15 +100,16 @@ List<QualityChoice> qualityChoices(MediaInfo info, {bool appleOnly = false, bool
     if (v.hasAudio) {
       choices.add(QualityChoice(
         label: _label(v.height),
-        container: v.ext,
+        container: appleOnly ? 'mp4' : v.ext,
         video: v,
         size: v.sizeFor(duration),
         fps: v.fps,
+        hls: ownHls(v, null),
       ));
       continue;
     }
     final mp4Video = v.ext == 'mp4' || (v.vcodec ?? '').startsWith('avc') || (v.vcodec ?? '').startsWith('av01');
-    final a = bestAudio(forMp4: mp4Video);
+    final a = bestAudio(forMp4: mp4Video, hls: appleOnly && v.isHls);
     final container = a == null
         ? v.ext
         : mp4Video && _isMp4Audio(a)
@@ -115,6 +126,7 @@ List<QualityChoice> qualityChoices(MediaInfo info, {bool appleOnly = false, bool
       audio: a,
       size: vSize == null ? null : vSize + (aSize ?? 0),
       fps: v.fps,
+      hls: ownHls(v, a),
     ));
   }
 
@@ -126,6 +138,7 @@ List<QualityChoice> qualityChoices(MediaInfo info, {bool appleOnly = false, bool
       container: mp4Like ? 'm4a' : m4a.ext,
       audio: m4a,
       size: m4a.sizeFor(duration),
+      hls: appleOnly && !info.login && m4a.isHls,
     ));
     if (mp3 && !appleOnly) {
       choices.add(QualityChoice(label: 'Audio', container: 'mp3', audio: m4a, toMp3: true, size: m4a.sizeFor(duration)));
@@ -135,7 +148,9 @@ List<QualityChoice> qualityChoices(MediaInfo info, {bool appleOnly = false, bool
 }
 
 bool _appleFriendly(MediaFormat f) {
-  if (!f.direct) {
+  // Plain files (MDM's engine), HLS (MDM's stream downloader) and DASH
+  // pieces (yt-dlp inside MDM).
+  if (!f.direct && !f.isHls && f.protocol != 'http_dash_segments') {
     return false;
   }
   final v = (f.vcodec ?? '').toLowerCase();

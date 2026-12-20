@@ -156,6 +156,9 @@ class MediaFormat {
   /// A plain file MDM's own engine can fetch with several connections.
   bool get direct => protocol == 'https' || protocol == 'http';
 
+  /// An HLS stream (its address is the stream's playlist).
+  bool get isHls => protocol.startsWith('m3u8') || protocol == 'hls';
+
   /// Storyboards and other things that aren't real streams.
   bool get usable => url.isNotEmpty && protocol != 'mhtml' && ext != 'mhtml' && (hasVideo || hasAudio);
 

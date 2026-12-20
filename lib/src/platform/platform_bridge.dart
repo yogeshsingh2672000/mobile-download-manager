@@ -1,7 +1,11 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/services.dart';
+
+import '../media/ts_mp4.dart';
+import 'ios_ytdlp.dart';
 
 /// MDM's link to its native Android and iOS code (one method channel).
 ///
@@ -51,10 +55,34 @@ class PlatformBridge {
     }
   }
 
+  IosYtdlp? _iosYtdlp;
+
+  /// yt-dlp inside MDM on iPhone (Python run by serious_python).
+  Future<IosYtdlp> _ios() async =>
+      _iosYtdlp ??= IosYtdlp('${await appDataDir()}${Platform.pathSeparator}python');
+
+  /// The end of yt-dlp's own log on iPhone (empty elsewhere), for finding problems.
+  Future<String> ytdlpLog() async => Platform.isIOS ? (await _ios()).log() : '';
+
+  /// iPhone self-check: solves YouTube puzzles of one player file with the
+  /// phone's JavaScript engine ({player_url, n: [...], sig: [...]}).
+  Future<Map<String, dynamic>> ytdlpSolve(Map<String, Object?> puzzles) async => (await _ios()).solve(puzzles);
+
+  /// Starts what yt-dlp needs early (iPhone: Python), so the first link is quicker.
+  Future<void> warmUpYtdlp() async {
+    if (Platform.isIOS) {
+      await (await _ios()).warmUp();
+    }
+  }
+
   /// Everything yt-dlp knows about a web page, as its JSON text.
   /// [cookies]: a cookies.txt file with the site's login (see writeSiteCookies).
-  Future<String> extract(String url, {Map<String, String> headers = const {}, String? cookies}) async =>
-      (await _invokeMedia<String>('extract', {'url': url, 'headers': headers, 'cookies': cookies})) ?? '';
+  Future<String> extract(String url, {Map<String, String> headers = const {}, String? cookies}) async {
+    if (Platform.isIOS) {
+      return (await _ios()).extract(url, headers, cookies);
+    }
+    return (await _invokeMedia<String>('extract', {'url': url, 'headers': headers, 'cookies': cookies})) ?? '';
+  }
 
   /// Lets yt-dlp download [format] of [url] into [output] (for streams made of many pieces).
   Future<void> ytdlpDownload({
@@ -65,29 +93,68 @@ class PlatformBridge {
     Map<String, String> headers = const {},
     String? cookies,
     String? merge,
-  }) =>
-      _invokeMedia<String>('ytdlpDownload', {
-        'id': id,
-        'url': url,
-        'format': format,
-        'output': output,
-        'headers': headers,
-        'cookies': cookies,
-        'merge': merge,
-      });
+  }) async {
+    if (Platform.isIOS) {
+      await _iosYtdlpDownload(id, url, format, output, headers, cookies);
+      return;
+    }
+    await _invokeMedia<String>('ytdlpDownload', {
+      'id': id,
+      'url': url,
+      'format': format,
+      'output': output,
+      'headers': headers,
+      'cookies': cookies,
+      'merge': merge,
+    });
+  }
+
+  /// iPhone: yt-dlp can't join video and sound there (no FFmpeg), so each
+  /// stream is downloaded on its own and AVFoundation joins them.
+  Future<void> _iosYtdlpDownload(
+    String id,
+    String url,
+    String format,
+    String output,
+    Map<String, String> headers,
+    String? cookies,
+  ) async {
+    final ytdlp = await _ios();
+    final formats = format.split('+');
+    final paths = [for (var i = 0; i < formats.length; i++) formats.length == 1 ? output : '$output.part$i'];
+    for (var i = 0; i < formats.length; i++) {
+      await ytdlp.download(
+        id: id,
+        url: url,
+        format: formats[i],
+        output: paths[i],
+        headers: headers,
+        cookies: cookies,
+        onProgress: _ytdlp.add,
+      );
+    }
+    if (formats.length > 1) {
+      await joinVideoAudio(paths[0], paths[1], output);
+      for (final p in paths) {
+        await _deleteQuietly(p);
+      }
+    }
+  }
 
   /// Stops a download yt-dlp is running.
-  Future<void> ytdlpCancel(String id) => _invoke<bool>('ytdlpCancel', {'id': id});
+  Future<void> ytdlpCancel(String id) async {
+    if (Platform.isIOS) {
+      await (await _ios()).cancel(id);
+      return;
+    }
+    await _invoke<bool>('ytdlpCancel', {'id': id});
+  }
 
   /// Runs FFmpeg. Returns its exit code and the end of its output.
   Future<(int, String)> ffmpeg(List<String> args) async {
     final r = await _invokeMedia<Map<Object?, Object?>>('ffmpeg', {'args': args});
     return ((r?['code'] as int?) ?? -1, '${r?['log'] ?? ''}');
   }
-
-  /// True where yt-dlp runs (Android). The iPhone finds YouTube videos with
-  /// youtube_explode_dart and everything else through the browser.
-  bool get hasYtdlp => !Platform.isIOS;
 
   /// True where MDM can make MP3s (Android, with FFmpeg). iPhone keeps M4A.
   bool get canMakeMp3 => !Platform.isIOS;
@@ -96,21 +163,72 @@ class PlatformBridge {
   bool get appleMediaOnly => Platform.isIOS;
 
   /// Joins a video stream and a sound stream into [output] without re-encoding:
-  /// FFmpeg on Android, AVFoundation on iPhone.
+  /// FFmpeg on Android; on iPhone MDM's own MPEG-TS converter and AVFoundation.
   Future<void> joinVideoAudio(String video, String audio, String output) async {
-    if (Platform.isIOS) {
-      await _invokeMedia<bool>('mux', {'video': video, 'audio': audio, 'output': output});
+    if (!Platform.isIOS) {
+      await _ffmpegOrThrow(['-y', '-i', video, '-i', audio, '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', output]);
       return;
     }
-    await _ffmpegOrThrow(['-y', '-i', video, '-i', audio, '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', output]);
+    final videoTs = await streamKind(video) != StreamKind.other;
+    final audioTs = await streamKind(audio) != StreamKind.other;
+    if (videoTs && audioTs) {
+      await _tsToMp4([video, audio], output);
+      return;
+    }
+    // One of them is already MP4 (fragmented HLS, DASH): AVFoundation joins,
+    // after turning the other one into an MP4 if needed.
+    final temps = <String>[];
+    Future<String> asMp4(String path, bool ts) async {
+      if (!ts) {
+        return path;
+      }
+      final mp4 = '$path.mp4';
+      await _tsToMp4([path], mp4);
+      temps.add(mp4);
+      return mp4;
+    }
+    try {
+      await _invokeMedia<bool>('mux', {
+        'video': await asMp4(video, videoTs),
+        'audio': await asMp4(audio, audioTs),
+        'output': output,
+      });
+    } finally {
+      for (final t in temps) {
+        await _deleteQuietly(t);
+      }
+    }
   }
 
-  /// Rewrites a downloaded stream (MPEG-TS pieces) as a normal MP4, without re-encoding.
+  /// Rewrites a downloaded stream (MPEG-TS pieces, or MP4 kept in fragments)
+  /// as a normal MP4, without re-encoding.
   Future<void> remux(String input, String output) async {
-    if (Platform.isIOS) {
-      throw const MediaToolError('Saving streams (HLS) on iPhone is not ready yet.');
+    if (!Platform.isIOS) {
+      await _ffmpegOrThrow(['-y', '-i', input, '-c', 'copy', output]);
+      return;
     }
-    await _ffmpegOrThrow(['-y', '-i', input, '-c', 'copy', output]);
+    if (await streamKind(input) != StreamKind.other) {
+      await _tsToMp4([input], output);
+      return;
+    }
+    await _invokeMedia<bool>('remux', {'input': input, 'output': output});
+  }
+
+  /// MDM's own MPEG-TS to MP4 converter, away from the screen's thread.
+  static Future<void> _tsToMp4(List<String> inputs, String output) async {
+    try {
+      await Isolate.run(() => tsToMp4(inputs, output));
+    } on FormatException catch (e) {
+      throw MediaToolError('Could not turn the stream into an MP4: ${e.message}');
+    }
+  }
+
+  static Future<void> _deleteQuietly(String path) async {
+    try {
+      await File(path).delete();
+    } on FileSystemException {
+      // Already gone.
+    }
   }
 
   /// Rewrites a sound-only stream (often stored in pieces) as a normal M4A.
@@ -136,6 +254,9 @@ class PlatformBridge {
 
   /// Updates yt-dlp; null when that failed.
   Future<String?> ytdlpUpdate() async {
+    if (Platform.isIOS) {
+      return (await _ios()).update();
+    }
     try {
       return await _invokeMedia<String>('ytdlpUpdate');
     } on MediaToolError {
@@ -166,11 +287,12 @@ class PlatformBridge {
   Future<String> appDataDir() async =>
       await _invoke<String>('appDataDir') ?? '$_fallback${Platform.pathSeparator}mdm_data';
 
-  /// AES-128-CBC decryption (no padding removed) by Android's own crypto,
-  /// which uses the processor's AES instructions. Null where there is none
-  /// (iPhone for now, tests): MDM then decrypts in Dart.
+  /// AES-128-CBC decryption (no padding removed) by the phone's own crypto
+  /// (Android's javax.crypto, Apple's CommonCrypto), which uses the
+  /// processor's AES instructions. Null where there is none (tests): MDM then
+  /// decrypts in Dart.
   Future<Uint8List?> aesDecrypt(Uint8List data, Uint8List key, Uint8List iv) async {
-    if (!Platform.isAndroid) {
+    if (!Platform.isAndroid && !Platform.isIOS) {
       return null;
     }
     return _invoke<Uint8List>('aesDecrypt', {'data': data, 'key': key, 'iv': iv});
@@ -220,6 +342,33 @@ class PlatformBridge {
 
   /// Saves a video or picture to Photos (iPhone). True when saved.
   Future<bool> saveToPhotos(String path) async => await _invoke<bool>('saveToPhotos', {'path': path}) ?? false;
+}
+
+enum StreamKind { ts, packedAudio, other }
+
+/// What a downloaded stream file holds: MPEG-TS, Apple's "packed audio"
+/// (AAC with ID3 tags), or something else (MP4, WebM).
+Future<StreamKind> streamKind(String path) async {
+  try {
+    final file = await File(path).open();
+    try {
+      final head = await file.read(189);
+      if (head.length > 188 && head[0] == 0x47 && head[188] == 0x47) {
+        return StreamKind.ts;
+      }
+      if (head.length >= 3 && head[0] == 0x49 && head[1] == 0x44 && head[2] == 0x33) {
+        return StreamKind.packedAudio;
+      }
+      if (head.length >= 2 && head[0] == 0xff && (head[1] & 0xf6) == 0xf0) {
+        return StreamKind.packedAudio;
+      }
+      return StreamKind.other;
+    } finally {
+      await file.close();
+    }
+  } on FileSystemException {
+    return StreamKind.other;
+  }
 }
 
 /// A yt-dlp or FFmpeg failure, with its message.

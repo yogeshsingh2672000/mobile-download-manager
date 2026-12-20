@@ -153,6 +153,12 @@ class MediaRunner {
     if (job.toMp3) {
       await _finishing('Converting to MP3…', () => platform.toMp3(target, out));
       await _delete(target);
+    } else if (platform.appleMediaOnly &&
+        (await streamKind(target) != StreamKind.other || await _fragmented(target))) {
+      // iPhone: yt-dlp can't finish files there (no FFmpeg). MPEG-TS and
+      // fragmented MP4 become normal MP4s that Photos and every player open.
+      await _finishing('Finishing…', () => platform.remux(target, out));
+      await _delete(target);
     } else {
       await _finishing('Finishing…', () => _move(target, out));
     }

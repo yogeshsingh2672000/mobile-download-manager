@@ -1,0 +1,10 @@
+# Only for running serious_python's packaging tool in the iPhone build (see
+# tool/ci/pack_python.sh); the app itself depends on serious_python_darwin.
+name: mdm_python_pack
+publish_to: none
+environment:
+  sdk: ^3.14.0
+dependencies:
+  flutter:
+    sdk: flutter
+  serious_python: 6.1.4

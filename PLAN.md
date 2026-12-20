@@ -92,19 +92,40 @@ Tested on an Android 16 emulator on the PC, unless marked otherwise.
   - On Android, yt-dlp downloads HLS/DASH and FFmpeg comes from youtubedl-android (no ffmpeg_kit).
   - The android/ and ios/ folders are in the repo.
 
-## Next (Phase 5, iPhone, then the final push)
-1. Done: push, GitHub build (Android signed APK + iPhone IPA), iPhone YouTube, AVFoundation joining.
-2. Install the IPA with AltStore and test on the real iPhone.
-3. Later: yt-dlp with Python inside the iPhone app (more sites).
-4. iPhone HLS from the browser: the Dart HLS downloader exists now (Android uses it); iPhone still needs TS→MP4 without FFmpeg.
-5. Background downloads on iPhone: hand unfinished pieces to URLSession.
-6. iPhone share menu (Share Extension; its Xcode target is added during the cloud build).
-7. Install on your phones: the APK from GitHub Releases, and the IPA through AltStore (walkthrough).
-8. Small items:
-   - done: browser catches now use the page's title; YouTube thumbnails use hqdefault.jpg
-   - set-up note: the PC's IPv6 route to GitHub's download server is broken, so local Java builds use `-Djava.net.preferIPv4Stack=true`
+## iPhone phase (started 19 Dec; status 20 Dec)
+
+Your choices: AltStore with your main Apple ID; iPhone on iOS 27.3; background downloads through Apple's background downloader (URLSession); the iPhone test lab is allowed.
+
+- **Test lab** (`.github/workflows/ios-lab.yml`, `tool/lab/`): Claude starts it with `bash tool/lab/start.sh <task>`. It applies the uncommitted changes to the pushed commit and runs on GitHub's Mac with the iPhone simulator. Tasks:
+  - `smoke`: build, start, screenshot. Passed: MDM starts on the simulator.
+  - `remux`: downloads real test streams with MDM's downloader, converts them, then checks them with Apple's AVFoundation, FFmpeg, and a byte-for-byte comparison with the stream (`tool/lab/mp4check.py out.mp4 video.ts`).
+  - `parts`: in-app checks of Python/yt-dlp, the YouTube puzzle solver, AES and the converter.
+- **YouTube and other sites on iPhone: working in the app.**
+  - yt-dlp runs inside MDM through embedded Python (serious_python_darwin 6.1.4, Python 3.14). The code is in `python/main.py`: a small server on 127.0.0.1 with a secret token, which restarts itself if iOS takes its socket away.
+  - YouTube's puzzle is solved with Apple's JavaScriptCore (`python/mdm_jsc.py`).
+  - The Dart side is `lib/src/platform/ios_ytdlp.dart`. `tool/ci/pack_python.sh` packs Python for the build (build.yml and the lab).
+  - 20 Dec, fixed: the app sent its requests to Python in pieces ("chunked"), which Python's server can't read. Now stream lookups work in the app.
+  - YouTube lookups can't be tested in the lab: YouTube asks GitHub's computers to sign in ("not a bot"). From a home connection they work: 7.7 s on the PC, with Node standing in for JavaScriptCore. The `/solve` self-check tests the puzzle solver itself in the lab, against answers worked out with Node.
+  - Needs yt-dlp 2026.12.12 and yt-dlp-ejs 0.9.0, which need Python 3.11+ (pip on Python 3.10 silently fetches old versions).
+- **Streams on iPhone: converter proven.**
+  - `lib/src/media/ts_mp4.dart` turns MPEG-TS (and Apple's packed AAC sound) into MP4 without FFmpeg: H.264 with AAC or MP3. HEVC and AC-3 in TS are refused, and the stream is kept as .ts.
+  - 20 Dec, fixed: picture data that one packet split across two was lost (the "Cannot Decode" on Main/High profile).
+  - Now all four test streams decode completely on Apple's stack with zero FFmpeg errors: Baseline; Main profile (30 min, 331 MB, converted in 2 s); High profile with separate sound; and fragmented MP4. Every converted file matches its stream byte for byte.
+- **Also done:** the iPhone's own AES (CommonCrypto); MP4 re-saving; the iPhone quality menu offers HLS (MDM's downloader) and DASH (yt-dlp); Python starts in the background when MDM opens.
+- **Android checked with these changes (20 Dec):** the release APK builds (the Python plugin's path_provider brings a small JNI library; Gradle installs CMake 3.22.1 for it), MDM starts on the emulator, and all unit tests pass.
+
+### Next
+1. Background hand-off with URLSession. Started: `lib/src/data/handoff.dart` cuts the unfinished bytes into pieces of 8 MB or less and marks finished ones as downloaded (tested).
+   - Still to do:
+     - The Swift side: a background session in AppDelegate, with `handleEventsForBackgroundURLSession`.
+     - The manager: hand off when MDM becomes inactive, pause MDM's own connections when it is hidden, take back on return or when iOS wakes MDM.
+     - The HLS downloader takes pieces fetched in the background.
+   - Pieces finished in the background are written straight into the partial file (ranges) or saved as files (HLS pieces). Their full description is kept, so they can be taken back even after iOS closed MDM.
+2. Share to MDM: a Share Extension that opens `mdm://add?url=…` (falling back to copying the link), with its target added to project.pbxproj.
+3. A full UI test in the lab: paste a link, choose a quality, finish, check the file. Then an IPA through Build → install with AltStore (main Apple ID, Developer Mode on).
+4. Small items: delete the two fake test files in the Android test emulator's Download/MDM.
 
 ## Risks
-- yt-dlp on iPhone is the biggest unknown, so phase 5 starts with a test version and the fallback is youtube_explode_dart (broken by YouTube on 19 Dec; check for an update first).
+- yt-dlp on iPhone runs inside MDM with JavaScriptCore for YouTube; a YouTube download on the real iPhone is still to be seen. youtube_explode_dart (broken by YouTube on 19 Dec) stays as the last backup.
 - YouTube changes often. yt-dlp updates itself, and failed downloads ask yt-dlp for fresh addresses.
 - Heavy blur can make scrolling stutter on older phones, so we test the glass effects early on your real devices.

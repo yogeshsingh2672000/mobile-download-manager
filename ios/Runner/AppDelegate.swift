@@ -1,4 +1,5 @@
 import AVFoundation
+import CommonCrypto
 import Flutter
 import Photos
 import UIKit
@@ -83,6 +84,10 @@ final class MdmPlatform: NSObject, UIDocumentInteractionControllerDelegate {
       )
     case "remuxAudio":
       remuxAudio(input: args["input"] as? String ?? "", output: args["output"] as? String ?? "", result: result)
+    case "remux":
+      remux(input: args["input"] as? String ?? "", output: args["output"] as? String ?? "", result: result)
+    case "aesDecrypt":
+      aesDecrypt(args, result: result)
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -201,6 +206,54 @@ final class MdmPlatform: NSObject, UIDocumentInteractionControllerDelegate {
         DispatchQueue.main.async {
           result(FlutterError(code: "media", message: "Joining failed: \(error.localizedDescription)", details: nil))
         }
+      }
+    }
+  }
+
+  /// Rewrites an MP4 kept in fragments (streams) as a normal MP4, without re-encoding.
+  private func remux(input: String, output: String, result: @escaping FlutterResult) {
+    Task {
+      do {
+        try await MdmPlatform.export(AVURLAsset(url: URL(fileURLWithPath: input)), to: output, type: .mp4)
+        DispatchQueue.main.async { result(true) }
+      } catch {
+        DispatchQueue.main.async {
+          result(FlutterError(code: "media", message: "Finishing the video failed: \(error.localizedDescription)", details: nil))
+        }
+      }
+    }
+  }
+
+  private let crypto = DispatchQueue(label: "mdm.aes", qos: .userInitiated, attributes: .concurrent)
+
+  /// AES-128-CBC without padding removal (stream pieces), with Apple's
+  /// CommonCrypto, which uses the processor's AES instructions.
+  private func aesDecrypt(_ args: [String: Any], result: @escaping FlutterResult) {
+    guard let data = (args["data"] as? FlutterStandardTypedData)?.data,
+      let key = (args["key"] as? FlutterStandardTypedData)?.data,
+      let iv = (args["iv"] as? FlutterStandardTypedData)?.data,
+      key.count == kCCKeySizeAES128, iv.count == kCCBlockSizeAES128, data.count % kCCBlockSizeAES128 == 0
+    else {
+      result(nil)
+      return
+    }
+    crypto.async {
+      var out = Data(count: data.count)
+      var written = 0
+      let status = out.withUnsafeMutableBytes { outBytes in
+        data.withUnsafeBytes { dataBytes in
+          key.withUnsafeBytes { keyBytes in
+            iv.withUnsafeBytes { ivBytes in
+              CCCrypt(
+                CCOperation(kCCDecrypt), CCAlgorithm(kCCAlgorithmAES), CCOptions(0),
+                keyBytes.baseAddress, key.count, ivBytes.baseAddress,
+                dataBytes.baseAddress, data.count, outBytes.baseAddress, data.count, &written)
+            }
+          }
+        }
+      }
+      DispatchQueue.main.async {
+        result(status == kCCSuccess ? FlutterStandardTypedData(bytes: out.prefix(written)) : nil)
       }
     }
   }

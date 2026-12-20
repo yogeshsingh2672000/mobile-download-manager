@@ -3,6 +3,8 @@
 # task wants to keep goes into lab-out/, which the workflow uploads.
 #
 #   smoke  build MDM for the simulator, start it, take a screenshot
+#   remux  test streams through MDM's downloader and MP4 converter, checked by AVFoundation
+#   parts  MDM's iPhone-only parts inside the app (integration_test/iphone_parts_test.dart)
 set -euo pipefail
 
 task="${1:-smoke}"
@@ -47,6 +49,13 @@ save_log() {
     --predicate 'process == "Runner"' > "$out/${2:-app-log}.txt" 2>&1 || true
 }
 
+# Python and yt-dlp for the app (tool/ci/pack_python.sh).
+pack_python() {
+  bash tool/ci/pack_python.sh > "$out/pack-python.txt" 2>&1 || { tail -50 "$out/pack-python.txt"; exit 1; }
+  # shellcheck disable=SC1091
+  source build/python/env.sh
+}
+
 shot() {
   xcrun simctl io "$udid" screenshot "$out/$1.png" > /dev/null 2>&1 || true
 }
@@ -56,12 +65,69 @@ case "$task" in
     flutter --version | tee "$out/flutter-version.txt"
     flutter pub get
     boot
+    pack_python
     flutter build ios --simulator --debug 2>&1 | tee "$out/build.txt"
     xcrun simctl install "$udid" build/ios/iphonesimulator/Runner.app
     xcrun simctl launch "$udid" "$bundle"
     sleep 20
     shot home
     save_log 5m
+    ;;
+  parts)
+    flutter pub get > /dev/null
+    boot
+    pack_python
+    status=0
+    flutter test integration_test/iphone_parts_test.dart -d "$udid" > "$out/parts.txt" 2>&1 || status=1
+    save_log 30m
+    grep -A400 "LAB " "$out/parts.txt" | head -300 || true
+    tail -30 "$out/parts.txt"
+    exit $status
+    ;;
+  remux)
+    # Real test streams through MDM's stream downloader and MP4 converter,
+    # checked with Apple's media stack (what the iPhone uses) next to
+    # FFmpeg's conversion of the same pieces, and decoded by FFmpeg too.
+    flutter pub get > /dev/null
+    brew install ffmpeg > "$out/brew.txt" 2>&1 || true
+    status=0
+    report="$out/remux.txt"
+    while read -r name url quality <&3; do  # fd 3: ffmpeg reads stdin
+      [ -z "$name" ] && continue
+      echo "=== $name" >> "$report"
+      if ! dart run tool/lab/hlsget.dart "$url" "/tmp/$name.mp4" "$quality" >> "$report" 2>&1; then
+        echo "download or conversion failed" >> "$report"
+        status=1
+        continue
+      fi
+      parts=(/tmp/$name.mp4.part*)
+      if [ -f "/tmp/$name.mp4" ]; then
+        python3 tool/lab/mp4check.py "/tmp/$name.mp4" "${parts[0]}" 2>&1 | grep -E "^NAL|Error" >> "$report" || true
+        if [ ${#parts[@]} -ge 2 ]; then
+          ffmpeg -v error -y -i "${parts[0]}" -i "${parts[1]}" -map 0:v -map 1:a -c copy "/tmp/$name-ffmpeg.mp4" >> "$report" 2>&1 || true
+        else
+          ffmpeg -v error -y -i "${parts[0]}" -c copy "/tmp/$name-ffmpeg.mp4" >> "$report" 2>&1 || true
+        fi
+        for f in "/tmp/$name.mp4" "/tmp/$name-ffmpeg.mp4"; do
+          [ -f "$f" ] || continue
+          echo "--- $(basename "$f"): FFmpeg decode errors: $(ffmpeg -v error -i "$f" -f null - 2>&1 | wc -l | tr -d ' ')" >> "$report"
+          ffprobe -v error -select_streams v:0 -show_entries packet=pts,dts,size,flags -of csv=p=0 "$f" 2>/dev/null | head -8 | tr '\n' ' ' >> "$report"
+          echo >> "$report"
+          swift tool/lab/avcheck.swift "$f" "$out/$(basename "$f" .mp4)" 2>/dev/null | grep -v "^picture" >> "$report" || status=1
+        done
+      else
+        for f in /tmp/$name.mp4.part*.mp4; do
+          swift tool/lab/avcheck.swift "$f" "$out/$(basename "$f" .mp4)" 2>/dev/null | grep -v "^picture" >> "$report" || status=1
+        done
+      fi
+    done 3<<'LIST'
+x36 https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8 low
+bipbop https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_4x3/bipbop_4x3_variant.m3u8 high
+advts https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_ts/master.m3u8 low
+advfmp4 https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8 low
+LIST
+    cat "$report"
+    exit $status
     ;;
   *)
     echo "Unknown task: $task" >&2

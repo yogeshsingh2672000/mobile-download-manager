@@ -204,7 +204,7 @@ class _AddSheetState extends State<_AddSheet> {
           _error = 'This is a live stream. Recording live streams is not supported yet.';
         } else if (choices.isEmpty) {
           _error = manager.platform.appleMediaOnly
-              ? 'This video only comes as a stream iPhone can\'t save yet (HLS/DASH).'
+              ? 'This video only comes in formats iPhone can\'t play (such as VP9 or Opus).'
               : 'MDM found the page but no video it can download.';
         }
       });

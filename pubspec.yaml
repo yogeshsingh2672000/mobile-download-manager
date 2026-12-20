@@ -12,10 +12,15 @@ dependencies:
     sdk: flutter
   flutter_inappwebview: 6.2.0-beta.3
   material_ui: ^1.14.0
+  # iPhone only: runs Python inside MDM for yt-dlp (python/). Pinned: the
+  # build packs Python for exactly this version (tool/ci/pack_python.sh).
+  serious_python_darwin: 6.1.4
   youtube_explode_dart: ^3.1.0
 
 dev_dependencies:
   flutter_test:
+    sdk: flutter
+  integration_test:
     sdk: flutter
   flutter_lints: ^5.0.0
   # Only the tests use it, to encrypt sample stream pieces.

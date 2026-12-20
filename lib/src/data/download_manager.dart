@@ -84,6 +84,7 @@ class DownloadManager extends ChangeNotifier {
     _ready.complete();
     notifyListeners();
     _pump();
+    unawaited(platform.warmUpYtdlp());
     _updateYtdlpWeekly();
   }
 
@@ -104,26 +105,8 @@ class DownloadManager extends ChangeNotifier {
   /// Asks yt-dlp what videos a web page has. On failure it updates yt-dlp once
   /// (sites change often) and tries again.
   ///
-  /// Without yt-dlp (iPhone), YouTube goes through youtube_explode_dart, and
-  /// other sites through the browser. On Android that library is also the
-  /// backup when yt-dlp fails on YouTube.
+  /// youtube_explode_dart is the backup when yt-dlp fails on YouTube.
   Future<MediaInfo> findMedia(String url, {Map<String, String> headers = const {}}) async {
-    if (!platform.hasYtdlp) {
-      if (isYouTube(url)) {
-        return _youtube(url);
-      }
-      final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
-      if (path.endsWith('.m3u8') || path.endsWith('.mpd')) {
-        throw const MediaToolError(
-          'This is a stream made of many small pieces (HLS/DASH). Saving those on iPhone '
-          'is not ready yet; plain video files and YouTube work.',
-        );
-      }
-      throw const MediaToolError(
-        'On iPhone, MDM finds YouTube videos by link. For other sites, open the page '
-        'in MDM\'s browser and play the video: MDM catches it.',
-      );
-    }
     try {
       return MediaInfo.fromYtdlpJson(await platform.extract(url, headers: headers));
     } on MediaToolError catch (first) {
@@ -183,9 +166,6 @@ class DownloadManager extends ChangeNotifier {
   /// The qualities of an HLS stream caught in the browser, read by MDM itself.
   /// Falls back to yt-dlp when it isn't plain HLS.
   Future<(MediaInfo, List<QualityChoice>)?> findStream(String url, Map<String, String> headers, String title) async {
-    if (platform.appleMediaOnly) {
-      return null;
-    }
     try {
       return await inspectHls(url, headers, title: title);
     } on EngineError catch (e) {
