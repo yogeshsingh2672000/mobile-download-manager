@@ -5,6 +5,7 @@ import 'dart:isolate';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
 
 import '../browser/site.dart';
 import '../browser/site_cookies.dart';
@@ -19,6 +20,7 @@ import '../media/youtube_fallback.dart';
 import '../platform/platform_bridge.dart';
 import '../util/format.dart';
 import 'download_item.dart';
+import 'handoff.dart';
 import 'settings.dart';
 
 /// The download list and everything that happens to it: queueing, starting,
@@ -83,6 +85,9 @@ class DownloadManager extends ChangeNotifier {
     ready = true;
     _ready.complete();
     notifyListeners();
+    if (Platform.isIOS) {
+      _watchLifecycle();
+    }
     _pump();
     unawaited(platform.warmUpYtdlp());
     _updateYtdlpWeekly();
@@ -204,7 +209,8 @@ class DownloadManager extends ChangeNotifier {
   /// Asks for the permissions downloads need (notifications; storage on old
   /// Android). Call before the first download.
   Future<void> ensurePermissions() async {
-    await platform.requestNotifications();
+    // The download doesn't wait for the answer (only for the notifications).
+    unawaited(platform.requestNotifications());
     if (await platform.requestStorage()) {
       _downloadDir = await platform.downloadDir();
     }
@@ -342,6 +348,9 @@ class DownloadManager extends ChangeNotifier {
     }
     for (final part in item.media?.parts ?? const <MediaPart>[]) {
       await _deleteQuietly(part.path ?? '');
+      for (final saved in part.prefetched.values) {
+        await _deleteQuietly(saved);
+      }
       final cp = part.checkpoint;
       if (cp != null) {
         await _deleteQuietly(cp.partFilePath);
@@ -406,7 +415,8 @@ class DownloadManager extends ChangeNotifier {
   // ───────────────────────────── running downloads ─────────────────────────────
 
   void _pump() {
-    if (!ready) {
+    // Away with pieces at iOS: nothing new starts until MDM takes them back.
+    if (!ready || _away) {
       return;
     }
     var running = _tasks.length + _media.length;
@@ -552,6 +562,232 @@ class DownloadManager extends ChangeNotifier {
     _save();
     notifyListeners();
     _pump();
+  }
+
+  // ───────────────────────────── iPhone: background downloads ─────────────────────────────
+  //
+  // iOS suspends MDM soon after it leaves the screen. Just before that, while
+  // MDM is "inactive" (iOS delays pieces started later), the unfinished pieces
+  // go to iOS's background downloader; once MDM is hidden its own connections
+  // stop. On return, or when iOS says every piece has finished, MDM takes the
+  // finished pieces back and carries on from there.
+
+  AppLifecycleListener? _lifecycle;
+  AppLifecycleState? _lastState;
+
+  /// iOS may hold pieces of ours.
+  bool _handedOff = false;
+
+  /// MDM left the screen while iOS held them (its own downloads stopped).
+  bool _away = false;
+  Set<String> _handoffJobs = {};
+  final Set<String> _heldForHandoff = {};
+  Future<void>? _takingBack;
+
+  String get _handoffDir => joinPath(_partsDir, 'handoff');
+
+  /// The hand-off's state, for the lab's reports.
+  @visibleForTesting
+  String get handoffState => 'handedOff=$_handedOff away=$_away jobs=$_handoffJobs held=$_heldForHandoff '
+      'takingBack=${_takingBack != null} last=$_lastState';
+
+  void _watchLifecycle() {
+    _lifecycle ??= AppLifecycleListener(onStateChange: _onLifecycle);
+    _lastState = WidgetsBinding.instance.lifecycleState;
+    platform.handoffDone.listen((_) {
+      if (_handedOff && _away) {
+        unawaited(_takeBack()); // finish them now, while iOS lets MDM run
+      }
+    });
+    // Pieces from before MDM was closed are taken back on the screen.
+    _handedOff = true;
+    _away = true;
+    if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      unawaited(_takeBack());
+    }
+  }
+
+  void _onLifecycle(AppLifecycleState state) {
+    final last = _lastState;
+    _lastState = state;
+    if (state == AppLifecycleState.inactive && last == AppLifecycleState.resumed) {
+      if (!_handedOff && _takingBack == null) {
+        unawaited(_handOff());
+      }
+    } else if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused) {
+      if (_handedOff && !_away) {
+        _leave();
+      }
+    } else if (state == AppLifecycleState.resumed && _handedOff) {
+      unawaited(_takeBack());
+    }
+  }
+
+  Future<void> _handOff() async {
+    final pieces = <HandoffPiece>[];
+    final jobs = <String>{};
+    for (final id in _tasks.keys) {
+      final item = byId(id);
+      final cp = item?.checkpoint;
+      if (item == null || cp == null || !cp.resumable || cp.size == null) {
+        continue;
+      }
+      final headers = {
+        'User-Agent': _engine.config.userAgent,
+        ...item.headers,
+        if (item.referrer != null && item.referrer!.isNotEmpty) 'Referer': item.referrer!,
+        if (item.cookies != null && item.cookies!.isNotEmpty) 'Cookie': item.cookies!,
+      };
+      final ranges = unfinishedRanges(cp.segments);
+      for (var r = 0; r < ranges.length; r++) {
+        pieces.add(HandoffPiece(
+          job: id,
+          index: r,
+          url: cp.finalUrl,
+          headers: headers,
+          path: cp.partFilePath,
+          from: ranges[r].$1,
+          to: ranges[r].$2,
+          write: true,
+        ));
+      }
+      if (ranges.isNotEmpty) {
+        jobs.add(id);
+      }
+    }
+    for (final MapEntry(key: id, value: runner) in _media.entries) {
+      final more = runner.handoffPieces(_handoffDir);
+      if (more.isNotEmpty) {
+        pieces.addAll(more);
+        jobs.add(id);
+      }
+    }
+    if (pieces.isEmpty) {
+      return;
+    }
+    _handedOff = true;
+    _handoffJobs = jobs;
+    final started = await platform.handOff(pieces);
+    for (final id in jobs) {
+      final mine = pieces.where((p) => p.job.split('#').first == id).length;
+      _addLog(id, started == 0
+          ? 'MDM left the screen; iOS\'s background downloader did not take the pieces.'
+          : 'MDM left the screen: $mine pieces went to iOS\'s background downloader.');
+    }
+    if (started == 0 && !_away) {
+      _handedOff = false;
+      _handoffJobs = {};
+    }
+  }
+
+  /// MDM is off the screen: its own connections stop (iOS has the pieces).
+  void _leave() {
+    _away = true;
+    for (final id in _handoffJobs) {
+      if (_isRunning(id)) {
+        _heldForHandoff.add(id);
+        pause(id);
+      }
+    }
+  }
+
+  Future<void> _takeBack() => _takingBack ??= _doTakeBack().whenComplete(() => _takingBack = null);
+
+  Future<void> _doTakeBack() async {
+    final adopt = _away;
+    _handedOff = false;
+    // Downloads still stopping save their progress first.
+    for (var i = 0; i < 200 && _heldForHandoff.any(_isRunning); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    final done = await platform.handBack();
+    _away = false;
+    _handoffJobs = {};
+    // Back before MDM's own downloads stopped: they carried on themselves.
+    final used = adopt ? _adopt(done) : const <String>{};
+    for (final p in done) {
+      if (!p.write && !used.contains(p.path)) {
+        await _deleteQuietly(p.path);
+      }
+    }
+    for (final id in _heldForHandoff) {
+      final item = byId(id);
+      if (item != null && item.status == DownloadStatus.paused) {
+        item.status = DownloadStatus.queued;
+      }
+    }
+    _heldForHandoff.clear();
+    if (done.isNotEmpty) {
+      final count = {for (final p in done) p.job.split('#').first};
+      for (final id in count) {
+        _addLog(id, 'iOS downloaded ${done.where((p) => p.job.split('#').first == id).length} pieces while MDM was away.');
+      }
+      _save();
+    }
+    notifyListeners();
+    _pump();
+  }
+
+  /// Puts pieces iOS finished into their downloads' saved progress. Returns
+  /// the stream piece files now in use.
+  Set<String> _adopt(List<HandoffPiece> done) {
+    final used = <String>{};
+    final byJob = <String, List<HandoffPiece>>{};
+    for (final p in done) {
+      (byJob[p.job] ??= []).add(p);
+    }
+    for (final MapEntry(key: job, value: pieces) in byJob.entries) {
+      final hash = job.indexOf('#');
+      final item = byId(hash < 0 ? job : job.substring(0, hash));
+      if (item == null || item.status == DownloadStatus.completed) {
+        continue;
+      }
+      final ranges = [
+        for (final p in pieces)
+          if (p.write && p.from != null && p.to != null) (p.from!, p.to!),
+      ];
+      if (hash < 0) {
+        final cp = item.checkpoint;
+        if (cp != null && pieces.every((p) => p.path == cp.partFilePath)) {
+          item.checkpoint = checkpointWith(cp, ranges);
+          item.downloaded = item.checkpoint!.downloaded;
+        }
+        continue;
+      }
+      final parts = item.media?.parts ?? const <MediaPart>[];
+      final i = int.tryParse(job.substring(hash + 1)) ?? -1;
+      if (i < 0 || i >= parts.length || parts[i].done) {
+        continue;
+      }
+      final part = parts[i];
+      if (item.media!.viaHls) {
+        for (final p in pieces) {
+          if (!p.write && p.index >= part.segmentsDone) {
+            part.prefetched[p.index] = p.path;
+            used.add(p.path);
+          }
+        }
+        continue;
+      }
+      final cp = part.checkpoint;
+      final path = pieces.first.path;
+      final name = part.fileNameFor(item.id);
+      if (cp != null && cp.partFilePath == path) {
+        part.checkpoint = checkpointWith(cp, ranges);
+      } else if (cp == null && part.size != null && path == partPath(_partsDir, name)) {
+        // A stream that hadn't started: its first progress.
+        part.checkpoint = Checkpoint(
+          url: part.url,
+          finalUrl: part.url,
+          fileName: name,
+          dir: _partsDir,
+          size: part.size,
+          resumable: true,
+          segments: markWritten([SegState(0, 0, part.size!)], ranges),
+        );
+      }
+    }
+    return used;
   }
 
   // ───────────────────────────── background service ─────────────────────────────

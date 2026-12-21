@@ -4,6 +4,7 @@ import 'dart:isolate';
 
 import 'package:flutter/services.dart';
 
+import '../data/handoff.dart';
 import '../media/ts_mp4.dart';
 import 'ios_ytdlp.dart';
 
@@ -22,12 +23,16 @@ class PlatformBridge {
   final String _fallback;
   final StreamController<String> _shared = StreamController<String>.broadcast();
   final StreamController<YtdlpProgress> _ytdlp = StreamController<YtdlpProgress>.broadcast();
+  final StreamController<void> _handoffDone = StreamController<void>.broadcast();
 
   /// Text shared to MDM from another app while it is running.
   Stream<String> get sharedTexts => _shared.stream;
 
   /// Progress of downloads yt-dlp runs itself.
   Stream<YtdlpProgress> get ytdlpProgress => _ytdlp.stream;
+
+  /// iPhone: every piece given to iOS's background downloader has finished.
+  Stream<void> get handoffDone => _handoffDone.stream;
 
   Future<Object?> _onCall(MethodCall call) async {
     if (call.method == 'sharedText' && call.arguments is String) {
@@ -40,6 +45,8 @@ class PlatformBridge {
         etaSeconds: (a['eta'] as num?)?.toInt() ?? 0,
         line: '${a['line'] ?? ''}',
       ));
+    } else if (call.method == 'handoffDone') {
+      _handoffDone.add(null);
     }
     return null;
   }
@@ -55,11 +62,12 @@ class PlatformBridge {
     }
   }
 
-  IosYtdlp? _iosYtdlp;
+  Future<IosYtdlp>? _iosYtdlp;
 
-  /// yt-dlp inside MDM on iPhone (Python run by serious_python).
-  Future<IosYtdlp> _ios() async =>
-      _iosYtdlp ??= IosYtdlp('${await appDataDir()}${Platform.pathSeparator}python');
+  /// yt-dlp inside MDM on iPhone (Python run by serious_python). One for the
+  /// app, also when several callers ask at once (Python runs once per process).
+  Future<IosYtdlp> _ios() =>
+      _iosYtdlp ??= appDataDir().then((dir) => IosYtdlp('$dir${Platform.pathSeparator}python'));
 
   /// The end of yt-dlp's own log on iPhone (empty elsewhere), for finding problems.
   Future<String> ytdlpLog() async => Platform.isIOS ? (await _ios()).log() : '';
@@ -286,6 +294,36 @@ class PlatformBridge {
   /// Where MDM keeps its own data (the download list and settings).
   Future<String> appDataDir() async =>
       await _invoke<String>('appDataDir') ?? '$_fallback${Platform.pathSeparator}mdm_data';
+
+  /// iPhone: gives [pieces] to iOS's background downloader, which goes on
+  /// while MDM is suspended. Returns how many started.
+  Future<int> handOff(List<HandoffPiece> pieces) async {
+    if (!Platform.isIOS || pieces.isEmpty) {
+      return 0;
+    }
+    try {
+      return await _channel.invokeMethod<int>('handOff', {'pieces': [for (final p in pieces) p.toJson()]}) ?? 0;
+    } on PlatformException {
+      return 0;
+    } on MissingPluginException {
+      return 0;
+    }
+  }
+
+  /// iPhone: stops the pieces still on their way and returns the finished ones.
+  Future<List<HandoffPiece>> handBack() async {
+    if (!Platform.isIOS) {
+      return const [];
+    }
+    try {
+      final list = await _channel.invokeMethod<List<dynamic>>('handBack') ?? const [];
+      return [for (final m in list) if (m is Map) HandoffPiece.fromJson(m)];
+    } on PlatformException {
+      return const [];
+    } on MissingPluginException {
+      return const [];
+    }
+  }
 
   /// AES-128-CBC decryption (no padding removed) by the phone's own crypto
   /// (Android's javax.crypto, Apple's CommonCrypto), which uses the

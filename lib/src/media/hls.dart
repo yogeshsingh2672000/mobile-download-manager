@@ -306,7 +306,9 @@ class HlsDownload {
     this.decryptor,
     this.onProgress,
     this.onLog,
-  });
+    this.onPlaylist,
+    Map<int, String>? prefetched,
+  }) : prefetched = prefetched ?? {};
 
   final HttpClient client;
   final Uri playlist;
@@ -324,6 +326,13 @@ class HlsDownload {
   /// Called after each piece is written (also the moment to save progress).
   final void Function(HlsProgress progress)? onProgress;
   final void Function(String message)? onLog;
+
+  /// The pieces' list, once read (iPhone: to hand pieces to iOS when MDM leaves).
+  final void Function(HlsMedia media)? onPlaylist;
+
+  /// Pieces already fetched (iPhone: by iOS while MDM was away), by number.
+  /// Each file is used in place of the download and deleted once written.
+  final Map<int, String> prefetched;
 
   bool _stopped = false;
   final Map<Uri, Future<Uint8List>> _keys = {};
@@ -349,6 +358,7 @@ class HlsDownload {
     if (segments.isEmpty) {
       throw const EngineError(EngineErrorKind.media, 'The stream has no pieces.');
     }
+    onPlaylist?.call(parsed);
     final file = File(outputPath);
     await file.parent.create(recursive: true);
     final out = await file.open(mode: doneSegments == 0 ? FileMode.write : FileMode.append);
@@ -384,7 +394,7 @@ class HlsDownload {
             waiting < _maxWaiting) {
           final index = next++;
           inFlight++;
-          final piece = _withRetries(() => _piece(segments[index]));
+          final piece = _withRetries(() => _piece(segments[index], prefetched[index]));
           // Held until its turn: an error now must not count as unhandled.
           piece.ignore();
           piece.then((data) => waiting += data.length).whenComplete(() {
@@ -410,6 +420,10 @@ class HlsDownload {
           final piece = fixed ?? data;
           await out.writeFrom(piece);
           doneBytes += piece.length;
+          final saved = prefetched.remove(doneSegments);
+          if (saved != null) {
+            await _deleteQuietly(saved);
+          }
           doneSegments++;
           fill();
           onProgress?.call(HlsProgress(done: doneSegments, total: segments.length, bytes: doneBytes));
@@ -428,8 +442,16 @@ class HlsDownload {
     }
   }
 
-  Future<Uint8List> _piece(HlsSegment s) async {
-    final data = await _get(client, s.uri, headers, s.range);
+  Future<Uint8List> _piece(HlsSegment s, String? saved) async {
+    Uint8List? data;
+    if (saved != null) {
+      try {
+        data = await File(saved).readAsBytes();
+      } on FileSystemException {
+        // Gone: download it instead.
+      }
+    }
+    data ??= await _get(client, s.uri, headers, s.range);
     final key = s.key;
     if (key == null) {
       return data;
@@ -457,6 +479,14 @@ class HlsDownload {
     }
     plain ??= (_ciphers[key.uri] ??= Aes128Cbc(keyBytes)).decrypt(data, iv);
     return _unpad(plain);
+  }
+
+  static Future<void> _deleteQuietly(String path) async {
+    try {
+      await File(path).delete();
+    } on FileSystemException {
+      // Already gone.
+    }
   }
 
   /// The stream's key, fetched once however many pieces ask at the same time.

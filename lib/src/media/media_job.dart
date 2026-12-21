@@ -82,7 +82,8 @@ class MediaPart {
     this.checkpoint,
     this.segmentsDone = 0,
     this.bytesDone = 0,
-  });
+    Map<int, String>? prefetched,
+  }) : prefetched = prefetched ?? {};
 
   factory MediaPart.fromJson(Map<String, dynamic> j) => MediaPart(
         formatId: j['formatId'] as String,
@@ -95,6 +96,9 @@ class MediaPart {
         checkpoint: j['checkpoint'] == null ? null : Checkpoint.fromJson(j['checkpoint'] as Map<String, dynamic>),
         segmentsDone: j['segmentsDone'] as int? ?? 0,
         bytesDone: j['bytesDone'] as int? ?? 0,
+        prefetched: {
+          for (final e in (j['prefetched'] as Map<String, dynamic>? ?? const {}).entries) int.parse(e.key): e.value as String,
+        },
       );
 
   final String formatId;
@@ -114,6 +118,12 @@ class MediaPart {
   int segmentsDone;
   int bytesDone;
 
+  /// iPhone: HLS pieces iOS fetched while MDM was away (piece number → file).
+  final Map<int, String> prefetched;
+
+  /// The partial file MDM's engine downloads this stream into (in the parts folder).
+  String fileNameFor(String itemId) => '$itemId.$formatId.$ext'.replaceAll(RegExp(r'[^\w.\-]'), '_');
+
   Map<String, dynamic> toJson() => {
         'formatId': formatId,
         'url': url,
@@ -125,5 +135,6 @@ class MediaPart {
         'checkpoint': checkpoint?.toJson(),
         'segmentsDone': segmentsDone,
         'bytesDone': bytesDone,
+        'prefetched': {for (final e in prefetched.entries) '${e.key}': e.value},
       };
 }

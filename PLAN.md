@@ -92,7 +92,7 @@ Tested on an Android 16 emulator on the PC, unless marked otherwise.
   - On Android, yt-dlp downloads HLS/DASH and FFmpeg comes from youtubedl-android (no ffmpeg_kit).
   - The android/ and ios/ folders are in the repo.
 
-## iPhone phase (started 19 Dec; status 20 Dec)
+## iPhone phase (started 19 Dec; status 21 Dec)
 
 Your choices: AltStore with your main Apple ID; iPhone on iOS 27.3; background downloads through Apple's background downloader (URLSession); the iPhone test lab is allowed.
 
@@ -114,16 +114,36 @@ Your choices: AltStore with your main Apple ID; iPhone on iOS 27.3; background d
 - **Also done:** the iPhone's own AES (CommonCrypto); MP4 re-saving; the iPhone quality menu offers HLS (MDM's downloader) and DASH (yt-dlp); Python starts in the background when MDM opens.
 - **Android checked with these changes (20 Dec):** the release APK builds (the Python plugin's path_provider brings a small JNI library; Gradle installs CMake 3.22.1 for it), MDM starts on the emulator, and all unit tests pass.
 
+- **Committed 20 Dec as e338d2e** (in-app yt-dlp, converter, lab checks). Build 9 was published from it.
+  - Bug found after it: build 9 closes itself seconds after its first start. Python was started twice: the warm-up and the weekly update asked at the same moment, and a second Python start ends the app.
+  - Fixed (not committed yet): Python starts once per app (`platform_bridge.dart` `_ios()`, `IosYtdlp._starting`). The lab smoke run now shows MDM's home screen 20 s after launch.
+- **Background downloads (written, being tested in the lab):**
+  - When MDM becomes inactive (iOS delays pieces started later), the unfinished pieces go to iOS's background downloader.
+    - Plain files: byte ranges of 8 MB or less, written straight into the partial file.
+    - HLS: one piece per segment, saved as files that the HLS downloader then uses instead of fetching.
+  - When MDM is hidden, its own connections stop.
+  - On return, or when iOS reports every piece finished, MDM takes the finished ones back and carries on.
+  - The pieces' description is kept by the Swift side, so this works even after iOS closed MDM.
+  - Code: `lib/src/data/handoff.dart`, the manager's "iPhone: background downloads" section, `MediaRunner.handoffPieces`, and `MdmHandoff` in AppDelegate.swift.
+  - Lab task `background` (`integration_test/iphone_background_test.dart`): a 158 MB file and an HLS stream with separate sound, through a simulated leave and return.
+- **Share to MDM (written, builds):** `ios/ShareExtension` (a target in project.pbxproj) opens `mdm://add?url=…`; SceneDelegate passes it to Dart, which opens the add sheet. If iOS won't open MDM from the extension, the link is copied and MDM offers to paste it.
+  - The lab can't tap iOS's "Open in MDM?" prompt, so the native hand-over of the link needs one check on the real iPhone.
+- **Tap-through test** (`ui` task, `integration_test/iphone_ui_test.dart`): paste a stream link → pick 184p → MP4; paste a plain file → Start download → same size as the server's.
+- Lab note: Flutter's app/scene delegates get UIKit's methods mirrored into Swift, so hooks there need `override` (checked by the compiler in the lab).
+
+- **Lab fixes on 20 Dec evening:**
+  - Google's sample video server now refuses downloads (403). The background test uses test-videos.co.uk (30 MB, with ranges) and the stream at 540p.
+  - The add sheet no longer waits for the answer to iOS's notification prompt. The lab never answers it, so the tap-through test sat on "Starting…".
+  - The tap-through test now scrolls to the quality before tapping it.
+
+- **21 Dec: all lab checks pass.**
+  - `background`: leaving MDM mid-download, iOS fetched the rest. The 30 MB file matches the server byte for byte; the 540p stream with separate sound became a 162 MB MP4, 15 s after leaving.
+  - `ui`: paste a stream link → 184p → 19.8 MB MP4 in 4 s; paste a plain file → Start download → the server's exact size.
+  - Also fixed: a site that refuses (HTTP 403/404/5xx) is now named as such, not shown as "Check the internet connection" (`friendlyMediaError`, `test/errors_test.dart`).
+
 ### Next
-1. Background hand-off with URLSession. Started: `lib/src/data/handoff.dart` cuts the unfinished bytes into pieces of 8 MB or less and marks finished ones as downloaded (tested).
-   - Still to do:
-     - The Swift side: a background session in AppDelegate, with `handleEventsForBackgroundURLSession`.
-     - The manager: hand off when MDM becomes inactive, pause MDM's own connections when it is hidden, take back on return or when iOS wakes MDM.
-     - The HLS downloader takes pieces fetched in the background.
-   - Pieces finished in the background are written straight into the partial file (ranges) or saved as files (HLS pieces). Their full description is kept, so they can be taken back even after iOS closed MDM.
-2. Share to MDM: a Share Extension that opens `mdm://add?url=…` (falling back to copying the link), with its target added to project.pbxproj.
-3. A full UI test in the lab: paste a link, choose a quality, finish, check the file. Then an IPA through Build → install with AltStore (main Apple ID, Developer Mode on).
-4. Small items: delete the two fake test files in the Android test emulator's Download/MDM.
+1. Commit, then install the new IPA with AltStore (main Apple ID, Developer Mode on). On the iPhone, check: a YouTube download; Share → MDM; leave MDM during a download and come back.
+2. Small items: delete the two fake test files in the Android test emulator's Download/MDM.
 
 ## Risks
 - yt-dlp on iPhone runs inside MDM with JavaScriptCore for YouTube; a YouTube download on the real iPhone is still to be seen. youtube_explode_dart (broken by YouTube on 19 Dec) stays as the last backup.

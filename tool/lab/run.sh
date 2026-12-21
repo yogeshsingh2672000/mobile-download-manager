@@ -2,9 +2,11 @@
 # Tasks of the iPhone test lab (.github/workflows/ios-lab.yml). Everything a
 # task wants to keep goes into lab-out/, which the workflow uploads.
 #
-#   smoke  build MDM for the simulator, start it, take a screenshot
+#   smoke  build MDM for the simulator, start it, take screenshots (also of Share to MDM links)
 #   remux  test streams through MDM's downloader and MP4 converter, checked by AVFoundation
 #   parts  MDM's iPhone-only parts inside the app (integration_test/iphone_parts_test.dart)
+#   background  downloads going on in iOS's background downloader (iphone_background_test.dart)
+#   ui     MDM used through its screens: paste, pick a quality, download (iphone_ui_test.dart)
 set -euo pipefail
 
 task="${1:-smoke}"
@@ -71,17 +73,38 @@ case "$task" in
     xcrun simctl launch "$udid" "$bundle"
     sleep 20
     shot home
+    if xcrun simctl spawn "$udid" launchctl list | grep -q "$bundle"; then
+      echo "MDM is running 20 s after launch" | tee "$out/running.txt"
+    else
+      echo "MDM is NOT running 20 s after launch" | tee "$out/running.txt"
+    fi
+    data="$(xcrun simctl get_app_container "$udid" "$bundle" data 2>/dev/null || true)"
+    cp "$data/Library/Application Support/mdm/python/python.log" "$out/python-log.txt" 2>/dev/null || true
+    cp ~/Library/Logs/DiagnosticReports/Runner* "$out/" 2>/dev/null || true
+    # Share to MDM: the extension is inside, and the link it opens works
+    # with MDM running and with MDM closed.
+    ls build/ios/iphonesimulator/Runner.app/PlugIns > "$out/plugins.txt" 2>&1 || true
+    link="mdm://add?url=https%3A%2F%2Ftest-streams.mux.dev%2Fx36xhzz%2Fx36xhzz.m3u8"
+    xcrun simctl openurl "$udid" "$link"
+    sleep 15
+    shot shared-running
+    xcrun simctl terminate "$udid" "$bundle" || true
+    sleep 2
+    xcrun simctl openurl "$udid" "$link"
+    sleep 25
+    shot shared-closed
     save_log 5m
     ;;
-  parts)
+  parts|background|ui)
+    # In-app checks: integration_test/iphone_<task>_test.dart.
     flutter pub get > /dev/null
     boot
     pack_python
     status=0
-    flutter test integration_test/iphone_parts_test.dart -d "$udid" > "$out/parts.txt" 2>&1 || status=1
+    flutter test "integration_test/iphone_${task}_test.dart" -d "$udid" > "$out/$task.txt" 2>&1 || status=1
     save_log 30m
-    grep -A400 "LAB " "$out/parts.txt" | head -300 || true
-    tail -30 "$out/parts.txt"
+    grep -A400 "LAB " "$out/$task.txt" | head -300 || true
+    tail -30 "$out/$task.txt"
     exit $status
     ;;
   remux)

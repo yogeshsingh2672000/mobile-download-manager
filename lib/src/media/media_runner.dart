@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import '../data/download_item.dart';
+import '../data/handoff.dart';
 import '../engine/engine.dart';
 import '../engine/names.dart';
 import '../platform/platform_bridge.dart';
@@ -46,6 +47,10 @@ class MediaRunner {
 
   DownloadTask? _task;
   HlsDownload? _hls;
+  int _hlsPart = -1;
+
+  /// The piece lists of this video's HLS streams, by part (for [handoffPieces]).
+  final Map<int, HlsMedia> _playlists = {};
   bool _stopRequested = false;
   bool _cancelled = false;
 
@@ -242,6 +247,9 @@ class MediaRunner {
     final speedClock = Stopwatch()..start();
     var speedBytes = item.downloaded;
     try {
+      if (Platform.isIOS) {
+        await _readPlaylists(client);
+      }
       for (var i = 0; i < job.parts.length; i++) {
         final part = job.parts[i];
         if (part.done && part.path != null && File(part.path!).existsSync()) {
@@ -263,6 +271,8 @@ class MediaRunner {
           connections: _maxConnections,
           decryptor: platform.aesDecrypt,
           onLog: log,
+          prefetched: part.prefetched,
+          onPlaylist: (media) => _playlists[i] = media,
           onProgress: (p) {
             part
               ..segmentsDone = p.done
@@ -289,8 +299,10 @@ class MediaRunner {
           },
         );
         _hls = download;
+        _hlsPart = i;
         final finished = await download.run();
         _hls = null;
+        _hlsPart = -1;
         if (!finished || _stopRequested) {
           throw _Stop();
         }
@@ -407,7 +419,7 @@ class MediaRunner {
       final request = DownloadRequest(
         url: part.url,
         dir: partsDir,
-        fileName: '${item.id}.${part.formatId}.${part.ext}'.replaceAll(RegExp(r'[^\w.\-]'), '_'),
+        fileName: part.fileNameFor(item.id),
         headers: headers,
         userAgent: userAgent,
         maxConnections: _maxConnections,
@@ -504,6 +516,102 @@ class MediaRunner {
     onCheckpoint();
   }
 
+  // ───────────────────────────── iPhone: background pieces ─────────────────────────────
+
+  /// The piece lists of all unfinished streams, so the sound's pieces can go
+  /// to iOS too while the video downloads.
+  Future<void> _readPlaylists(HttpClient client) async {
+    for (var i = 0; i < job.parts.length; i++) {
+      final part = job.parts[i];
+      if (part.done || _playlists.containsKey(i)) {
+        continue;
+      }
+      try {
+        final media = await fetchHlsPlaylist(client, Uri.parse(part.url), part.headers);
+        if (media is HlsMedia) {
+          _playlists[i] = media;
+        }
+      } on Object {
+        // HlsDownload reads it again and reports problems.
+      }
+    }
+  }
+
+  /// What this video still needs, as pieces for iOS's background downloader
+  /// (see handoff.dart). yt-dlp downloads stay with yt-dlp.
+  List<HandoffPiece> handoffPieces(String handoffDir) {
+    if (job.viaYtdlp) {
+      return const [];
+    }
+    final pieces = <HandoffPiece>[];
+    for (var i = 0; i < job.parts.length; i++) {
+      final part = job.parts[i];
+      if (part.done) {
+        continue;
+      }
+      final key = '${item.id}#$i';
+      final headers = {
+        if (!part.headers.keys.any((k) => k.toLowerCase() == 'user-agent')) 'User-Agent': engine.config.userAgent,
+        ...part.headers,
+      };
+      if (job.viaHls) {
+        final media = _playlists[i];
+        if (media == null) {
+          continue;
+        }
+        final from = _hlsPart == i ? _hls!.doneSegments : part.segmentsDone;
+        for (var k = from; k < media.segments.length; k++) {
+          if (part.prefetched.containsKey(k)) {
+            continue;
+          }
+          final s = media.segments[k];
+          final range = s.range;
+          pieces.add(HandoffPiece(
+            job: key,
+            index: k,
+            url: s.uri.toString(),
+            headers: headers,
+            path: joinPath(handoffDir, '${item.id}.$i.$k'),
+            from: range?.$1,
+            to: range == null ? null : range.$1 + range.$2,
+          ));
+        }
+        continue;
+      }
+      // MDM's engine: the bytes not on disk yet, written straight into the partial file.
+      final cp = part.checkpoint;
+      final List<SegState> segments;
+      final String path;
+      final bool create;
+      if (cp != null && cp.resumable && cp.size != null) {
+        segments = cp.segments;
+        path = cp.partFilePath;
+        create = false;
+      } else if (cp == null && part.size != null) {
+        segments = [SegState(0, 0, part.size!)]; // not started yet
+        path = partPath(partsDir, part.fileNameFor(item.id));
+        create = true;
+      } else {
+        continue;
+      }
+      final ranges = unfinishedRanges(segments);
+      for (var r = 0; r < ranges.length; r++) {
+        pieces.add(HandoffPiece(
+          job: key,
+          index: r,
+          url: part.url,
+          headers: headers,
+          path: path,
+          from: ranges[r].$1,
+          to: ranges[r].$2,
+          write: true,
+          create: create,
+        ));
+      }
+    }
+    return pieces;
+  }
+
   // ───────────────────────────── finishing ─────────────────────────────
 
   Future<void> _finishing(String stage, Future<void> Function() work) async {
@@ -552,6 +660,17 @@ String friendlyMediaError(String message) {
   // Sites that only answer real browsers (yt-dlp can't imitate one on a phone).
   if (lower.contains('impersonat') || lower.contains('cloudflare') || lower.contains('captcha')) {
     return 'This site blocks download apps. Open it in MDM\'s browser and play the video: MDM catches it.';
+  }
+  // The site answered, but with an error: say what it said, not "no internet".
+  final status = RegExp(r'HTTP Error (\d{3})').firstMatch(message)?.group(1);
+  if (status == '404' || status == '410') {
+    return 'This link no longer exists (HTTP $status).';
+  }
+  if (status == '401' || status == '403') {
+    return 'The website refused the download (HTTP $status). Open it in MDM\'s browser and play the video: MDM catches it.';
+  }
+  if (status != null && status.startsWith('5')) {
+    return 'The website has a problem right now (HTTP $status). Try again later.';
   }
   if (lower.contains('unable to download webpage') || lower.contains('network') || lower.contains('timed out')) {
     return 'Could not reach the website. Check the internet connection.';

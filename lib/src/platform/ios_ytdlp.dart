@@ -19,7 +19,10 @@ class IosYtdlp {
   /// Writable folder for Python (yt-dlp's cache, updates, the port file, a log).
   final String _dataDir;
   final HttpClient _http = HttpClient();
-  Future<String>? _starting; // resolves to the token
+
+  /// Resolves to the token. Shared by every instance: Python can only run
+  /// once in an app, and a second start ends the app.
+  static Future<String>? _starting;
 
   File get _portFile => File('$_dataDir${Platform.pathSeparator}port');
 
